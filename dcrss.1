@@ -1,0 +1,195 @@
+.TH DCRSS 1 2026-12-18 "dcrss 1.2.0" "User Commands"
+.SH NAME
+dcrss \- lightweight RSS and Atom reader for the terminal
+.SH SYNOPSIS
+.B dcrss
+.RI [ OPTION ]...
+.SH DESCRIPTION
+.B dcrss
+shows the articles of RSS and Atom feeds in the terminal. It updates the feeds in
+the background while it is open, and sleeps otherwise. Press
+.B a
+to add a feed,
+.B f
+to load the full text of an article from its web page, and
+.B ?
+to see all the keys.
+.SH OPTIONS
+.TP
+.BR \-t ", " \-\-theme " \fINAME\fR"
+Color theme:
+.BR default ", " dark ", " light ", " paper ", " nord ", " dracula ,
+.BR gruvbox ", " solarized ", " teletext ", " green ", " amber " or " mono .
+.TP
+.BR \-i ", " \-\-interval " \fITIME\fR"
+Time between updates, such as 30m, 6h or 1d, from 5 minutes to 30 days. A plain
+number is minutes. With 0 there are no automatic updates. The default is 30m.
+.TP
+.B \-\-ascii
+Use only ASCII characters.
+.TP
+.B \-\-no\-color
+Use no colors.
+.PP
+These options do their work without opening the reader:
+.TP
+.BR \-a ", " \-\-add " \fIURL\fR [\fINAME\fR]"
+Add a feed and update it. The address can also be that of a page that announces
+its feed.
+.TP
+.BR \-u ", " \-\-update
+Update the feeds, for example from
+.BR cron (8).
+Those that have an update time of their own are skipped until it has passed.
+.TP
+.BR \-l ", " \-\-list
+Print the unread articles from the newest to the oldest. Each line has the date,
+the feed, the title and the link, separated by tabs.
+.TP
+.BR \-c ", " \-\-count
+Print the number of unread articles.
+.TP
+.BI \-\-import " FILE"
+Add the feeds of an OPML file. The file
+.B \-
+is the standard input.
+.TP
+.B \-\-export
+Print the feeds as OPML.
+.TP
+.BR \-h ", " \-\-help
+Show a short help.
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.SH CONFIGURATION
+The file
+.I config
+has lines of the form
+.IR "name = value" .
+Lines that start with
+.B #
+are comments.
+.TP
+.BR theme ", " interval ", " ascii
+The same as the options above;
+.B ascii
+is
+.B yes
+or
+.BR no .
+.TP
+.B keep
+How many articles to keep of each feed, from 10 to 5000. The default is 200.
+Starred articles, and those that the feed still lists, are always kept.
+.TP
+.B width
+The longest line of an article. The default is 80.
+.TP
+.B unread_only
+.B yes
+to show only unread articles at the start.
+.TP
+.B hyperlinks
+.B no
+to turn off clickable links.
+.TP
+.B browser
+Command for the key
+.BR o .
+The address replaces
+.BR %url% ,
+or is added to the end. The command is not run in a shell.
+.PP
+The file
+.I feeds
+has the address of one feed on each line, optionally followed by
+.BI every= TIME
+and a name. The feeds after a line of the form
+.BI [ NAME ]
+are in that folder. The line of a folder can also have
+.BI every= TIME\fR,
+which is for those of its feeds that have none. The line
+.B []
+ends a folder. The keys
+.BR f " and " i
+change these in the reader.
+.SH RULES
+The file
+.I rules
+has one rule on each line. The key
+.B e
+opens it in an editor. Lines that start with
+.B #
+are comments.
+.TP
+.BI hide " WORDS"
+Do not show articles that have the words in the title. This works on old articles
+too. The key
+.B x
+shows them.
+.TP
+.BI read " WORDS"
+Mark new articles as read.
+.TP
+.BI star " WORDS"
+Add a star to new articles. An article with a star is never hidden.
+.TP
+.BI [ TEXT ]
+The rules after this line are only for the feeds that have the text in their name,
+folder or address.
+.B [*]
+is all feeds.
+.PP
+The words match anywhere, or only as whole words if they are in double quotes. The
+case of letters does not matter. Before the words there can be
+.BR author: ", " text: ", " link: " or " any:
+to look elsewhere than in the title;
+.B any:
+is the title, the author and the text.
+.SH ENVIRONMENT
+.TP
+.BR VISUAL ", " EDITOR
+The editor for the rules. The default is
+.BR vi (1).
+.TP
+.B BROWSER
+Used if the setting
+.B browser
+is missing. Without either,
+.BR xdg\-open (1)
+is used in a graphical session.
+.TP
+.B NO_COLOR
+If set and not empty, no colors are used.
+.TP
+.BR LC_ALL ", " LC_CTYPE ", " LANG
+ASCII is used if the locale names a character set other than UTF-8.
+.SH FILES
+.TP
+.I ~/.config/dcrss/config
+Settings.
+.TP
+.I ~/.config/dcrss/feeds
+The list of feeds.
+.TP
+.I ~/.config/dcrss/rules
+Rules that hide, star or mark articles.
+.TP
+.I ~/.local/share/dcrss/
+Articles, and what has been read.
+.PP
+.B XDG_CONFIG_HOME
+and
+.B XDG_DATA_HOME
+change the places.
+.SH EXIT STATUS
+0 if all went well, 1 if the update of some feed failed, and 2 for wrong options
+or settings.
+.SH EXAMPLES
+.TP
+.B dcrss \-a lwn.net
+Follow a site.
+.TP
+.B dcrss \-l | grep \-i linux
+Unread articles about one subject.
