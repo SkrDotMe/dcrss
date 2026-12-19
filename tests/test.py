@@ -8,6 +8,7 @@ sanitizers. The terminal emulator below is strict: it fails on anything that
 dcrss is not supposed to send, and on writing outside the screen.
 """
 import base64
+import email.utils
 import fcntl
 import gzip
 import http.server
@@ -149,6 +150,7 @@ class Session:
         self.clipboard = None
         self.status = None
         self.alternate = False
+        self.modes = set()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             time.sleep(0.05)  # until the size is set
@@ -182,6 +184,20 @@ class Session:
     def keys(self, keys, seconds=0.25):
         os.write(self.fd, keys.encode())
         return self.read(seconds)
+
+    def mouse(self, x, y, button=0, seconds=0.25):
+        """Press and release at a cell, counted from 0 like the lines."""
+        assert self.modes == {"?1000", "?1006"}, self.modes
+        place = f"{button};{x + 1};{y + 1}"
+        return self.keys(f"\x1b[<{place}M" + (f"\x1b[<{place}m" if button < 64 else ""), seconds)
+
+    def find(self, text):
+        for y in range(self.rows):
+            row = [self.cells.get((x, y), " ")[0] or "\0" for x in range(self.cols)]
+            at = "".join(row).find(text)
+            if at >= 0:
+                return at, y
+        raise AssertionError(f"{text!r} is not in\n{self.text()}")
 
     def parse(self, data):
         data = self.left + data
@@ -230,6 +246,8 @@ class Session:
         elif final in "hl" and args in ("?25", "?1049"):
             if args == "?1049":
                 self.alternate = final == "h"
+        elif final in "hl" and args in ("?1000", "?1006"):
+            (self.modes.add if final == "h" else self.modes.discard)(args)
         else:
             raise AssertionError(f"unexpected CSI {args}{final}")
 
@@ -806,6 +824,257 @@ def test_times(url):
     t.close()
 
 
+def patch(home, names, **fields):
+    """Change times in feed files: days ago, or 0 for "not known"."""
+    offsets = {"checked": 16, "since": 144, "good": 152}
+    for path in home.files():
+        with open(path, "r+b") as f:
+            data = f.read()
+            if not any(name.encode() in data for name in names):
+                continue
+            for field, days in fields.items():
+                f.seek(offsets[field])
+                f.write(struct.pack("=q", int(time.time() - days * 86400) if days else 0))
+
+
+def dated(name, *days):
+    return rss("".join(
+        f"<item><title>{name} story {n}</title><guid>{name}{n}</guid><pubDate>"
+        f"{email.utils.formatdate(time.time() - d * 86400)}</pubDate></item>"
+        for n, d in enumerate(days)), name)
+
+
+def test_health(url):
+    feeds = {
+        "Busy": [n / 4 for n in range(1, 30)], "Weekly": [n * 7 for n in range(1, 9)],
+        "Monthly": [100, 130, 160], "Gone": [2, 4, 6], "Silent": [45, 47, 49, 51],
+        "Ancient": [400, 900], "Boring": [n for n in range(1, 11)], "Few": [1, 2], "Empty": [],
+    }
+    for name, days in feeds.items():
+        Server.pages[f"/h/{name}"] = (200, {}, dated(name, *days))
+    home = Home("".join(f"{url}/h/{name}\n" for name in feeds) + f"{url}/h/Never Never\n")
+    home.run("-u")
+    Server.pages["/h/Gone"] = (404, {}, "")
+    home.run("-u")
+    patch(home, ["Boring", "Busy", "Few"], since=20)
+    patch(home, ["Gone"], good=12)
+    t = Session(home)
+
+    def rows():
+        return [t.line(y).split() for y in range(2, 2 + 10)]
+
+    def states():
+        return {next(w for w in row if w in feeds or w == "Never"): row
+                for row in rows() if len(row) > 3}
+    t.keys("jj\r\r").keys("q").keys("\x1b").keys("H")  # opens an article of Busy
+    text = t.text()
+    s = states()
+    check("health: title", "Feed health" in t.line(0) and
+          "2 failing \u00b7 3 quiet \u00b7 1 not read" in t.line(0), text)
+    check("health: columns", t.line(1).split() == ["State", "Feed", "Posts", "Newest", "Opened", "Updated"],
+          text)
+    for name, expected in {"Never": "failing Never - - 0/0", "Gone": "failing Gone 4/week",
+                           "Empty": "quiet Empty - - 0/0", "Ancient": "quiet Ancient 1/year",
+                           "Silent": "quiet Silent 4/week", "Boring": "not read Boring 1/day",
+                           "Busy": "ok Busy 4/day", "Weekly": "ok Weekly 1/week",
+                           "Monthly": "ok Monthly 1/month", "Few": "ok Few 1/day"}.items():
+        check(f"health: {name}", " ".join(s[name]).startswith(expected), s[name])
+    check("health: opened articles", "1/29" in s["Busy"] and "0/10" in s["Boring"], text)
+    order = [next(w for w in row if w in s) for row in rows()]
+    check("health: order", order[:2] == ["Never", "Gone"] and order[2:5] ==
+          ["Empty", "Ancient", "Silent"] and order[5:] == ["Boring", "Busy", "Weekly", "Monthly", "Few"],
+          order)
+    check("health: never worked", "Update failed: not found (404). It has never worked." in t.line(29),
+          t.line(29))
+    day = time.gmtime(time.time() - 12 * 86400)
+    t.keys("j")
+    check("health: when it worked", f"It last worked on {day.tm_mday} {time.strftime('%b %Y', day)}"
+          in t.line(29), t.line(29))
+    t.keys("j")
+    check("health: no articles", "The feed has no articles." in t.line(29), t.line(29))
+    t.keys("jj")
+    day = time.gmtime(time.time() - 45 * 86400)
+    check("health: since when quiet", f"Nothing new since {day.tm_mday} "
+          f"{time.strftime('%b %Y', day)}, before that 4/week." in t.line(29), t.line(29))
+    t.keys("j")
+    check("health: not read", "You have not opened any of the 10 articles." in t.line(29), t.line(29))
+    t.keys("\r")
+    check("health: enter shows the articles", "Boring" in t.line(0) and "Boring story 0" in t.line(1),
+          t.text())
+    t.keys("Ay").keys("H")
+    check("health: marking as read is not reading", "not read Boring" in " ".join(states()["Boring"]),
+          t.text())
+    t.keys("\x1b").keys("gm").keys("gm").keys("H")
+    check("health: nor is the key m", "0/10" in states()["Boring"], t.text())
+    t.keys("q")
+    check("health: q goes back", t.status is None and "Boring story 0" in t.line(1), t.text())
+    t.keys("g\r").keys("q").keys("H")
+    check("health: opening is", " ".join(states()["Boring"]).startswith("ok Boring") and
+          "1/10" in states()["Boring"], t.text())
+    Server.log.clear()
+    t.keys("gjr")
+    check("health: r updates the feed", t.wait("1 feed failed") and
+          [path for path, _ in Server.log] == ["/h/Gone"], Server.log)
+    Server.pages["/h/Gone"] = (200, {}, dated("Gone", 1, 2, 4, 6))
+    t.keys("r")
+    check("health: it recovers", t.wait("1 new article") and states()["Gone"][0] == "ok", t.text())
+    t.keys("g").keys("i2h\r")
+    check("health: update time", f"{url}/h/Never every=2h Never\n" in home.read(), home.read())
+    t.keys("dy")
+    check("health: remove", "Never" not in home.read() and "Never" not in t.text() and
+          "0 failing" in t.line(0), t.text())
+    t.keys("\x1b")
+    check("health: back after that", "Unread" in t.text() and "Feed health" not in t.text(), t.text())
+    t.keys("H")
+    for size in ((75, 12), (50, 9), (30, 5), (8, 3), (5, 2), (3, 1), (300, 90), (100, 30)):
+        t.resize(*size)
+        t.cells = {}
+        t.read(0.1).keys("G").keys("g").keys("jjj")
+    check("health: sizes", "Feed health" in t.line(0) and t.close() == 0, t.text())
+
+    home = Home(f"{url}/h/Gone\n")
+    home.run("-u")
+    patch(home, ["Gone"], since=0, good=0)  # as written by an old version
+    Server.pages["/h/Gone"] = (500, {}, "")
+    home.run("-u")
+    t = Session(home).keys("H")
+    day = time.gmtime()
+    check("health: files of old versions", f"It last worked on {day.tm_mday} " in t.line(29), t.line(29))
+    t.close()
+    patch(home, ["Gone"], since=0, good=0)
+    t = Session(home).keys("H")
+    check("health: no date if it is not known", "answered 500. " in t.line(29) and
+          "worked" not in t.line(29), t.line(29))
+    t.close()
+    t = Session(Home()).keys("H").keys("jkdri\r").keys("\x1b[6~")
+    t.mouse(5, 5).mouse(5, 1).mouse(5, 5, 65)
+    check("health: without feeds", "Feed health" in t.line(0) and t.close() == 0, t.text())
+
+
+def test_mouse(url):
+    Server.pages["/m/a"] = (200, {}, rss("".join(item(n, body=f"Body {n} " + "word " * 900)
+                                                 for n in range(1, 60)), "Feed A"))
+    body = ("<![CDATA[<p>See <a href='/rel'>the first link</a> and <a href='http://two.example/'>another"
+            "</a>.</p>]]>")
+    Server.pages["/m/b"] = (200, {}, rss(item(1, "Linked", body) + item(2, "Second"), "Feed B"))
+    feeds = f"{url}/m/a\n[Dir]\n{url}/m/b\n"
+    home = Home(feeds)
+    home.run("-u")
+    t = Session(home)
+    t.mouse(*t.find("Feed B"))
+    check("mouse: select a feed", "Feed B" in t.line(0) and "Second" in t.line(1), t.text())
+    t.mouse(*t.find("Linked"))
+    check("mouse: select an article", "1/2" not in t.line(0) and "Enter read" in t.line(29), t.text())
+    x, y = t.find("Linked")
+    t.mouse(x, y)
+    check("mouse: open it", "See the first link[1] and another[2]." in t.text(), t.text())
+    x, y = t.find("another")
+    t.mouse(x + 3, y)
+    check("mouse: pick a link", "Link 2: o open  y copy  http://two.example/" in t.line(29), t.line(29))
+    t.mouse(x - 1, y)
+    check("mouse: between links", "Link" not in t.line(29), t.line(29))
+    t.mouse(*t.find("[1]"))
+    check("mouse: the number of a link", "Link 1:" in t.line(29), t.line(29))
+    t.mouse(*t.find("[1]"))
+    check("mouse: click again to copy without a browser", t.clipboard == "http://example.com/rel",
+          t.clipboard)
+    x, y = t.find("http://two.example/")
+    t.mouse(x + 5, y)
+    check("mouse: the list of links", "Link 2:" in t.line(29), t.line(29))
+    t.keys("o")
+    check("mouse: o without a browser", "No browser is set" in t.line(29), t.line(29))
+    t.keys("y")
+    check("mouse: y still copies the picked one", t.clipboard == "http://two.example/", t.clipboard)
+    t.mouse(*t.find("http://example.com/1"))
+    check("mouse: the link of the article", "Link 0:" in t.line(29), t.line(29))
+    t.mouse(5, 5, 2).mouse(5, 5, 2)
+    check("mouse: right click goes back", "Second" in t.text() and "Enter read" in t.line(29), t.text())
+
+    x, y = t.find("\u25be Dir")
+    t.mouse(x, y)
+    check("mouse: the arrow closes a folder", "\u25b8 Dir" in t.text() and "Feed B" not in t.text()[:3000]
+          .split("\n")[6][:25], t.text())
+    t.mouse(x, y)
+    check("mouse: the second click of a double click", "\u25b8 Dir" in t.text(), t.text())
+    t.read(0.4).mouse(x, y)
+    check("mouse: the arrow opens it", "\u25be Dir" in t.text(), t.text())
+    t.mouse(0, 3).mouse(25, 1).mouse(50, 0).mouse(50, 29).mouse(50, 20)
+    check("mouse: clicks on nothing", "Dir" in t.line(0), t.text())
+
+    t.mouse(*t.find("Feed A"))
+    first, fourth = t.line(1), t.line(4)[30:]
+    t.mouse(50, 10, 65)
+    check("mouse: wheel", t.line(1)[30:] == fourth, t.text())
+    t.mouse(50, 10, 64).mouse(50, 10, 64)
+    check("mouse: wheel up stops at the start", t.line(1) == first, t.text())
+    for _ in range(30):
+        t.mouse(50, 10, 65, 0.02)
+    t.read()
+    check("mouse: wheel stops at the end", "Article 28" in t.line(28), t.text())
+    title = t.line(1).split("  ")[-1]
+    t.mouse(50, 1).mouse(50, 1)
+    check("mouse: open what is under the pointer", title in t.line(1) and "32/59" in t.line(0), t.text())
+    t.mouse(50, 10, 65)
+    check("mouse: wheel in an article", title not in t.text() and "word" in t.line(2), t.text())
+    sent = len(t.raw)
+    t.keys("\x1b[<0;5;5m").keys("\x1b[<35;5;5M").keys("\x1b[<4;5;5M").keys("\x1b[<1;5;5M")
+    check("mouse: the rest is ignored", len(t.raw) == sent, t.raw[sent:])
+    t.keys("\x1b[<2;5;").keys("5M")
+    check("mouse: a report in two parts", "Feed A" in t.line(0) and "Enter read" in t.line(29), t.text())
+    t.keys("\x1b[M" + chr(32 + 2) + chr(33 + 5) + chr(33 + 5))
+    check("mouse: old reports", "Enter articles" in t.line(29), t.text())
+    t.mouse(50, 10, 64)
+    t.keys("?").mouse(5, 5, 65)
+    check("mouse: wheel in the help", "Everywhere" not in t.text() and "Feeds" in t.text(), t.text())
+    t.mouse(5, 5).mouse(5, 5, 2)
+    check("mouse: right click closes the help", "Feed A" in t.text(), t.text())
+    t.keys("a")
+    check("mouse: off while typing, for pasting", not t.modes, t.modes)
+    t.keys("\x1b[<0;5;5M").keys("\x1b")
+    check("mouse: on again", len(t.modes) == 2 and home.read() == feeds, t.modes)
+    t.keys("A").mouse(5, 5).keys("n")
+    check("mouse: a question needs a key", " 61 unread" not in t.line(0) and
+          "0 unread" not in t.line(0).replace("60 unread", ""), t.line(0))
+    t.keys("H").mouse(20, 3)
+    check("mouse: feed health", "Feed health" in t.line(0), t.text())
+    name = t.line(3).split()[1:3]
+    t.mouse(20, 3)
+    check("mouse: open from feed health", " ".join(name) in t.line(0), (name, t.text()))
+    check("mouse: off at the end", t.close() == 0 and not t.modes, t.modes)
+
+    t = Session(home, size=(50, 12))
+    t.mouse(*t.find("Feed B"))
+    check("mouse: narrow, select", "Feed B" in t.text() and "Second" not in t.text(), t.text())
+    t.mouse(*t.find("Feed B"))
+    check("mouse: narrow, open", "Second" in t.line(1), t.text())
+    t.mouse(5, 1, 2)
+    check("mouse: narrow, back", "Dir" in t.text(), t.text())
+    t.close()
+
+    home.write("feeds", "".join(f"http://{n}.invalid/ Feed {n}\n" for n in range(60)))
+    t = Session(home)
+    t.mouse(5, 10, 65).mouse(5, 10, 65)
+    check("mouse: wheel in the feed list", "Feed 3" in t.line(1) and "Unread" in t.line(0), t.text())
+    t.keys("j")
+    check("mouse: keys return to the selected feed", "Starred" in t.line(1) and "Starred" in t.line(0),
+          t.text())
+    for _ in range(30):
+        t.mouse(5, 10, 65, 0.02)
+    t.read()
+    check("mouse: the end of the feed list", "Feed 59" in t.line(28), t.text())
+    t.keys("H")
+    for _ in range(30):
+        t.mouse(5, 10, 65, 0.02)
+    t.read()
+    check("mouse: the end of feed health", "waiting" in t.line(2) and "Feed 59" in t.line(28), t.text())
+    t.close()
+
+    home.write("config", "interval = 0\nmouse = no\n")
+    t = Session(home)
+    check("mouse: mouse = no", not t.modes and b"1000" not in t.raw)
+    t.close()
+
+
 def test_rules(url):
     Server.pages["/one"] = (200, {}, rss(
         item(1, "Football cup final", "goal") + item(2, "Foot care") +
@@ -1141,7 +1410,7 @@ if __name__ == "__main__":
     tempfile.tempdir = homes
     address = serve()
     for test in (test_formats, test_http, test_update, test_subscriptions, test_reader,
-                 test_background, test_folders, test_times, test_rules, test_pages, test_safety, test_options):
+                 test_background, test_folders, test_times, test_health, test_mouse, test_rules, test_pages, test_safety, test_options):
         test(address)
     shutil.rmtree(homes, ignore_errors=True)
     print(f"\n{failures} failed" if failures else "\nall passed")

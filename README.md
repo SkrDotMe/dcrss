@@ -2,8 +2,8 @@
 
 A lightweight RSS and Atom reader for the Linux terminal, written in plain C.
 It works well over SSH, loads full articles from the web when a feed has only a
-summary, hides what you do not want to read, has twelve color themes and uses no
-CPU at all while it waits.
+summary, hides what you do not want to read, tells which feeds have gone quiet, has
+twelve color themes and uses no CPU at all while it waits.
 
 ![Feeds in folders and a list of unread articles in the dark theme](screenshots/list.png)
 
@@ -52,12 +52,16 @@ An `!` marks a feed whose last update failed; select it to see why.
 | `c` | open or close a folder |
 | `i` | time between updates of the feed or the folder |
 | `r`, `R` | update the selected feed, update all |
+| `H` | [feed health](#feed-health): which feeds fail, are quiet or not read |
 | `t` | next color theme |
 | `?` | all keys |
 | `q`, `Ctrl-C` | quit |
 
 Reading everything takes one key: open the first unread article and keep pressing
 `Space`.
+
+The mouse works too, also over SSH: a click selects and another click opens, the
+right button goes back and the wheel scrolls. See [Mouse](#mouse).
 
 | Option | Meaning |
 |---|---|
@@ -80,6 +84,27 @@ without feeds disappears by itself.
 
 A new feed goes to the folder that is selected. Folders are kept when you import
 or export OPML; of nested folders, the innermost one is used.
+
+### Feed health
+
+![Feeds that fail, are quiet or are not read come first](screenshots/health.png)
+
+Press `H` to see how your feeds are doing, the ones that need attention first:
+
+| State | Meaning |
+|---|---|
+| `failing` | the last update failed; the bottom line tells why, and when it last worked |
+| `quiet` | nothing new for much longer than usual |
+| `not read` | you have not opened any of the stored articles, and the feed is at least two weeks old |
+| `waiting` | not updated yet |
+
+`quiet` adapts to the feed: one that has news every day is quiet after about a
+month, and one that has news once a month after four. A year is too long for any.
+`Opened` counts the articles that you have opened, so marking them as read with `A`
+or `m` does not make a feed look like one that you read.
+
+`Enter` shows the articles of the feed, `d` removes it, `i` changes its update time
+and `Esc` goes back.
 
 ### Update times
 
@@ -134,6 +159,21 @@ read author: newsroom
 
 Press `x` to see what the rules hide: those articles have a `-` in front.
 
+### Mouse
+
+| | |
+|---|---|
+| Click | select a feed or an article; click it again to open it |
+| Click the arrow of a folder | open or close the folder |
+| Click a link in an article | pick it for `o` and `y`; click again to open it, or to copy it if there is no browser |
+| Right click | back |
+| Wheel | scroll what is under the pointer |
+
+A terminal that sends clicks to a program does not select text with them. Hold
+`Shift` while you drag to select, or `Option` in iTerm2. Put `mouse = no` in the
+configuration file if you would rather have the mouse to yourself. While you type an
+address or a search, the mouse belongs to the terminal, so you can paste with it.
+
 ### Links over SSH
 
 The reader often runs on a server without a browser, so there are three ways to
@@ -141,6 +181,7 @@ get a link to your own machine:
 
 - Links are real hyperlinks (OSC 8). Many terminals, such as Windows Terminal,
   iTerm2, kitty and GNOME Terminal, open them with `Ctrl` or `Cmd` and a click.
+  Some of them need `Shift` as well while the [mouse](#mouse) is in use.
 - `y` sends the link to the clipboard of your terminal (OSC 52). The terminal has
   to allow it, and tmux needs `set -g set-clipboard on`.
 - `o` runs a browser on the machine where dcrss runs. See `browser` below.
@@ -184,6 +225,7 @@ browser = w3m
 | `width` | `80` | the longest line of an article |
 | `unread_only` | `no` | start with only unread articles shown |
 | `hyperlinks` | `yes` | make links clickable |
+| `mouse` | `yes` | use the mouse |
 | `ascii` | `no` | use only ASCII characters |
 | `browser` | `$BROWSER` | command for `o`; `%url%` marks the place of the address |
 
@@ -244,7 +286,7 @@ does not exist, and a 100x30 terminal:
 | Memory (private) | 4.5 MB (1.1 MB) |
 | Scrolling an article by a line | 0.1 ms of CPU, about 3 KB of output |
 | Loading the full text of an article | about 20 ms of CPU |
-| Program size | 165 KB |
+| Program size | 174 KB |
 
 How it gets there:
 
@@ -288,9 +330,10 @@ purpose: servers often have no locale set for SSH sessions although the terminal
 at the other end uses UTF-8. If you see garbage, use `--ascii`.
 
 The feed list and the articles are side by side when the terminal has at least 76
-columns, and one at a time in a narrower one. The mouse wheel scrolls in terminals
-that send it as arrow keys to full-screen programs, and selecting text with the
-mouse works as usual.
+columns, and one at a time in a narrower one.
+
+The terminal is asked only for clicks and the wheel, not for movements, so moving
+the mouse does not wake up dcrss or use the network.
 
 ## Tests
 

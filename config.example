@@ -20,6 +20,9 @@ unread_only = no
 # Make links clickable in terminals that support it.
 hyperlinks = yes
 
+# Use the mouse. Hold Shift to select text while this is on.
+mouse = yes
+
 # Use only ASCII characters.
 ascii = no
 
