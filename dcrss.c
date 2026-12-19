@@ -43,7 +43,7 @@
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 
-#define VERSION       "1.2.0"
+#define VERSION       "1.3.0"
 #define MAX_ROWS      300
 #define MAX_COLS      600
 #define MAX_RESPONSE  (8u << 20)   /* bytes, also after decompression */
@@ -80,6 +80,7 @@ static int text_width = 80;
 static int hyperlinks = 1;
 static int only_unread;
 static int ascii, use_color = 1;
+static int mouse = 1;
 static char *browser;
 
 static char config_dir[512], data_dir[512];
@@ -464,6 +465,7 @@ static const char *url_host(const char *url)
 #define F_STAR 2u
 #define F_HIDE 4u  /* by a rule */
 #define F_FULL 8u  /* the text of the web page follows that of the feed */
+#define F_SKIP 16u /* marked as read without opening it */
 
 /* A feed file is a head, a table of articles from the newest to the oldest,
  * and strings. Titles come before texts, so that listing a feed touches few
@@ -482,7 +484,9 @@ struct head {
 	int64_t retry;       /* the server asked not to come back before this */
 	uint64_t hash;       /* of the last response, to skip parsing it again */
 	uint32_t title, site, url, source, etag, modified;
-	char error[96];
+	char error[80];      /* why the last attempt failed */
+	int64_t since, good; /* first and last success; 0 = not known, as in the
+	                        files of old versions, where error was longer */
 };
 
 static const char store_magic[8] = "dcrss 1";
@@ -659,7 +663,7 @@ struct item {
 
 struct meta {
 	const char *title, *site, *url, *source, *etag, *modified, *error;
-	int64_t checked, retry;
+	int64_t checked, retry, since, good;
 	uint64_t hash;
 };
 
@@ -688,7 +692,8 @@ static int store_write(uint64_t key, struct store *old, const struct meta *m,
 {
 	char path[600], tmp[600];
 	struct head h = { .order = STORE_ORDER, .count = n, .checked = m->checked,
-	                  .retry = m->retry, .hash = m->hash };
+	                  .retry = m->retry, .hash = m->hash, .since = m->since,
+	                  .good = m->good };
 	struct sb b = { 0 };
 	struct rec *r = calloc(n ? n : 1, sizeof *r);
 	uint32_t i, empty;
@@ -1238,7 +1243,7 @@ static const char *feed_name(const struct feed *f)
  * the rules reaches the stored articles exactly once, without a separate file
  * for the results. */
 static struct rule {
-	uint32_t action;      /* F_HIDE, F_READ or F_STAR */
+	uint32_t action;      /* flags for the article */
 	enum { R_TITLE, R_AUTHOR, R_TEXT, R_LINK, R_ANY } field;
 	int whole;            /* only whole words */
 	char *words, *feed;   /* feed is NULL for all feeds */
@@ -1256,7 +1261,7 @@ static void rules_path(char *out, size_t size)
 static const char *add_rule(char *s, char **feed)
 {
 	static const struct { const char *name; uint32_t action; } actions[] = {
-		{ "hide", F_HIDE }, { "read", F_READ }, { "star", F_STAR },
+		{ "hide", F_HIDE }, { "read", F_READ | F_SKIP }, { "star", F_STAR },
 	};
 	static const char *const fields[] = { "title:", "author:", "text:", "link:", "any:" };
 	struct rule r = { 0 }, *p;
@@ -3476,6 +3481,7 @@ static int save_page(uint64_t key, uint64_t id, const char *text)
 			.etag = str(&s, s.h->etag), .modified = str(&s, s.h->modified),
 			.error = s.h->error, .checked = s.h->checked,
 			.retry = s.h->retry, .hash = s.h->hash,
+			.since = s.h->since, .good = s.h->good,
 		};
 		ok = store_write(key, &s, &m, items, s.h->count);
 	}
@@ -3559,6 +3565,12 @@ static void note_attempt(const struct feed *f, const char *error, int64_t retry,
 
 	store_sync(&s, f->key);
 	if (s.h) {
+		if (!error)
+			s.h->good = m.checked;
+		else if (!s.h->good && !*s.h->error) /* from an old version */
+			s.h->good = s.h->checked;
+		if (!s.h->since)
+			s.h->since = s.h->good;
 		s.h->checked = m.checked;
 		s.h->retry = retry;
 		if (forget) { /* start from the given address next time */
@@ -3586,6 +3598,8 @@ static int merge(const struct feed *f, const struct doc *d, struct meta *m)
 
 	store_sync(&old, f->key);
 	oldn = old.h ? (int)old.h->count : 0;
+	m->since = old.h && old.h->since ? old.h->since : m->checked;
+	m->good = m->checked;
 	items = calloc((size_t)(d->n + oldn + 1), sizeof *items);
 	seen = calloc((size_t)oldn + 1, 1);
 	for (i = 0; items && seen && i < d->n; i++) {
@@ -4173,9 +4187,10 @@ struct ref {
 	int feed, item;
 };
 
-static enum { S_FEEDS, S_ITEMS, S_ARTICLE } screen;
+static enum { S_FEEDS, S_ITEMS, S_ARTICLE, S_HEALTH } screen;
 static int help;
 static int view, view_top;            /* selected row of the feed list */
+static int view_follow = 1;           /* scroll the list to that row */
 static struct ref *list;
 static int nlist, list_cap, sel, list_top;
 static uint64_t current_feed, current_id; /* the selected article */
@@ -4366,6 +4381,7 @@ static void select_view(int v)
 	if (v != view)
 		sel = list_top = 0;
 	view = v;
+	view_follow = 1;
 	current_id = current_feed = 0;
 	search[0] = 0;
 	build_list();
@@ -4407,7 +4423,7 @@ static struct rec *rec_of(const struct ref *r)
 	return &recs(&feeds[r->feed].s)[r->item];
 }
 
-/* Change a flag of articles of the list. Another program may have replaced a
+/* Change flags of articles of the list. Another program may have replaced a
  * feed file, so the articles are looked up again if needed. */
 static void set_flag(const struct ref *r, int n, uint32_t flag, int on)
 {
@@ -4416,6 +4432,7 @@ static void set_flag(const struct ref *r, int n, uint32_t flag, int on)
 	for (i = 0; i < n; i++) {
 		struct feed *f = &feeds[r[i].feed];
 		struct rec *rec;
+		uint32_t flags;
 		int item = r[i].item;
 		if (synced != r[i].feed && sync_feed(f))
 			stale = 1;
@@ -4425,10 +4442,11 @@ static void set_flag(const struct ref *r, int n, uint32_t flag, int on)
 		if (item < 0)
 			continue;
 		rec = &recs(&f->s)[item];
-		if (!(rec->flags & flag) == !on)
-			continue;
+		flags = on ? rec->flags | flag : rec->flags & ~flag;
+		if (flags == rec->flags || (on && flag & F_SKIP && rec->flags & F_READ))
+			continue; /* what was read already is not skipped */
 		f->unread -= is_unread(rec->flags);
-		rec->flags ^= flag;
+		rec->flags = flags;
 		f->unread += is_unread(rec->flags);
 	}
 	unlock_stores(lock);
@@ -4654,11 +4672,136 @@ static void open_article(void)
 {
 	if (!nlist)
 		return;
+	if (rec_of(&list[sel])->flags & F_SKIP)
+		set_flag(&list[sel], 1, F_SKIP, 0);
 	set_flag(&list[sel], 1, F_READ, 1);
 	if (stale)
 		build_list();
 	article.feed_text = 0;
 	show_article();
+}
+
+/* ------------------------------------------------------------- feed health */
+
+#define DAY 86400
+
+/* The states of a feed, from the one that needs the most attention. */
+enum { FAILING, QUIET, NOT_READ, WAITING, FINE };
+
+static struct health {
+	int feed, state;
+	int count, opened;    /* articles, without the hidden ones */
+	int64_t newest;       /* time of the latest article, 0 = there is none */
+	int64_t gap;          /* usual time between articles, 0 = not known */
+	int64_t order;        /* within the same state */
+} *health;
+static int nhealth, health_sel, health_top;
+static uint64_t health_key;   /* the selected feed */
+static int health_from;       /* the screen to go back to */
+
+static struct health examine_feed(int feed, int64_t now)
+{
+	const struct store *s = &feeds[feed].s;
+	struct health d = { .feed = feed, .state = FINE, .order = feed };
+	const struct head *h = s->h;
+	int64_t oldest = 0, silent;
+	int i, n;
+
+	if (!h) {
+		d.state = WAITING;
+		return d;
+	}
+	n = (int)h->count;
+	for (i = 0; i < n; i++) {
+		const struct rec *r = &recs(s)[i];
+		if (!i)
+			d.newest = r->time;
+		if (i <= 20)
+			oldest = r->time;
+		if (is_hidden_item(r->flags))
+			continue;
+		d.count++;
+		d.opened += (r->flags & (F_READ | F_SKIP)) == F_READ;
+	}
+	if (n > 1)
+		d.gap = (d.newest - oldest) / (n > 20 ? 20 : n - 1);
+	if (d.gap < 60) /* the feed has no dates */
+		d.gap = 0;
+	silent = now - d.newest;
+	if (*h->error) {
+		d.state = FAILING;
+		d.order = h->good;
+	} else if (silent > 365 * DAY || silent > (d.gap ? 30 : 180) * DAY + 3 * d.gap) {
+		d.state = QUIET;
+		d.order = d.newest;
+	} else if (d.count >= 5 && !d.opened && h->since && now - h->since >= 14 * DAY) {
+		d.state = NOT_READ;
+		d.order = -d.count;
+	}
+	return d;
+}
+
+static int by_state(const void *a, const void *b)
+{
+	const struct health *x = a, *y = b;
+	if (x->state != y->state)
+		return x->state - y->state;
+	if (x->order != y->order)
+		return x->order < y->order ? -1 : 1;
+	return x->feed - y->feed;
+}
+
+static void select_health(int i)
+{
+	if (i >= nhealth)
+		i = nhealth - 1;
+	if (i < 0)
+		i = 0;
+	health_sel = i;
+	health_key = nhealth ? feeds[health[i].feed].key : 0;
+	dirty = 1;
+}
+
+/* Examine all feeds. The same feed stays selected if it is still there. */
+static void build_health(void)
+{
+	struct health *p = realloc(health, (size_t)(nfeeds + 1) * sizeof *p);
+	int64_t now = time(NULL);
+	int i;
+
+	if (!p)
+		die("out of memory");
+	health = p;
+	nhealth = nfeeds;
+	for (i = 0; i < nfeeds; i++)
+		health[i] = examine_feed(i, now);
+	qsort(health, (size_t)nhealth, sizeof *health, by_state);
+	for (i = 0; i < nhealth && feeds[health[i].feed].key != health_key; i++)
+		;
+	select_health(i < nhealth ? i : health_sel);
+}
+
+/* The feed that keys such as d and r act on, or -1. */
+static int target_feed(void)
+{
+	return screen != S_HEALTH ? view_feed() : nhealth ? health[health_sel].feed : -1;
+}
+
+static const char *format_rate(int64_t gap, char *out, size_t size)
+{
+	static const struct { int seconds; const char *name; } units[] = {
+		{ DAY, "day" }, { 7 * DAY, "week" }, { 30 * DAY, "month" }, { 365 * DAY, "year" },
+	};
+	size_t i = 0;
+	int64_t n;
+
+	if (!gap)
+		return "-";
+	while (i < LEN(units) - 1 && gap > units[i].seconds)
+		i++;
+	n = (units[i].seconds + gap / 2) / gap;
+	snprintf(out, size, "%d/%s", n ? (int)n : 1, units[i].name);
+	return out;
 }
 
 /* --------------------------------------------------------- child processes */
@@ -4790,6 +4933,8 @@ static void read_reports(void)
 		if (sync_feed(&feeds[k]))
 			stale = 1;
 	}
+	if (screen == S_HEALTH)
+		build_health();
 	dirty = 1;
 }
 
@@ -4975,7 +5120,7 @@ static int body_rows(void)
 
 static const char *view_name(void)
 {
-	return view == V_UNREAD ? "Unread" : view == V_STARRED ? "Starred" :
+	return screen == S_HEALTH ? "Feed health" : view == V_UNREAD ? "Unread" : view == V_STARRED ? "Starred" :
 	       view_feed() >= 0 ? feed_name(&feeds[view_feed()]) :
 	       folders[view_folder()].name;
 }
@@ -5004,6 +5149,13 @@ static void draw_top(void)
 		const char *s = short_date(last, date, sizeof date);
 		snprintf(right, sizeof right, "%d unread \u00b7 updated %s",
 		         total_unread(), s + strspn(s, " "));
+	}
+	if (screen == S_HEALTH && !updater) {
+		int n[FINE + 1] = { 0 };
+		for (i = 0; i < nhealth; i++)
+			n[health[i].state]++;
+		snprintf(right, sizeof right, "%d failing \u00b7 %d quiet \u00b7 %d not read",
+		         n[FAILING], n[QUIET], n[NOT_READ]);
 	}
 	if (screen == S_ARTICLE) {
 		int max = article.n - body_rows();
@@ -5039,9 +5191,41 @@ static void put_hints(const char *s)
 	}
 }
 
+/* Tell what is wrong with the selected feed. */
+static void draw_diagnosis(void)
+{
+	const struct health *d = &health[health_sel];
+	const struct head *h = feeds[d->feed].s.h;
+	int64_t when = d->state == FAILING ? h->good : d->newest;
+	time_t t = (time_t)when;
+	char tmp[200] = "", date[40], rate[24];
+	struct tm tm;
+
+	localtime_r(&t, &tm);
+	snprintf(date, sizeof date, "%d %s %d", tm.tm_mday, month_names[tm.tm_mon],
+	         tm.tm_year + 1900);
+	if (d->state == FAILING)
+		snprintf(tmp, sizeof tmp, " Update failed: %s. %s%s", h->error,
+		         when ? "It last worked on " : h->count ? "" : "It has never worked.",
+		         when ? date : "");
+	else if (d->state == QUIET && !when)
+		strcpy(tmp, " The feed has no articles.");
+	else if (d->state == QUIET)
+		snprintf(tmp, sizeof tmp, " Nothing new since %s%s%s.", date,
+		         d->gap ? ", before that " : "",
+		         d->gap ? format_rate(d->gap, rate, sizeof rate) : "");
+	else if (d->state == NOT_READ)
+		snprintf(tmp, sizeof tmp, " You have not opened any of the %d articles.", d->count);
+	else if (d->state == WAITING)
+		strcpy(tmp, " Not updated yet.");
+	put(d->state == FAILING ? theme->warn : theme->title, tmp);
+	put_hints(*tmp ? "  Enter articles  d remove  r update  i interval  Esc back" :
+	          " ? help  Enter articles  d remove  r update  R update all  i interval  Esc back");
+}
+
 static void draw_bottom(void)
 {
-	const struct feed *f = view_feed() >= 0 ? &feeds[view_feed()] : NULL;
+	const struct feed *f = target_feed() >= 0 ? &feeds[target_feed()] : NULL;
 	char tmp[MAX_URL + 64];
 	int cursor = -1;
 
@@ -5075,6 +5259,8 @@ static void draw_bottom(void)
 			snprintf(tmp, sizeof tmp, " Link %d: there is no such link",
 			         article.picked);
 		put(theme->title, tmp);
+	} else if (screen == S_HEALTH && f) {
+		draw_diagnosis();
 	} else if (screen != S_ARTICLE && f && f->s.h && *f->s.h->error) {
 		put(theme->warn, " Update failed: ");
 		put(theme->warn, f->s.h->error);
@@ -5090,9 +5276,9 @@ static void draw_bottom(void)
 		          "/ search  A all read" :
 		          view_folder() >= 0 ?
 		          " ? help  Enter articles  c open/close  r update  f rename  "
-		          "i interval  a add feed  q quit" :
+		          "i interval  a add feed  H health  q quit" :
 		          " ? help  Enter articles  a add feed  r update  d remove  "
-		          "f folder  i interval  t theme  q quit");
+		          "f folder  i interval  H health  q quit");
 	}
 	end_row();
 	if (cursor >= 0) {
@@ -5217,6 +5403,54 @@ static void draw_item(int y)
 	pad(code, cols);
 }
 
+/* Draw a row of the health view. The first one has the titles of the columns. */
+static void draw_health(int y)
+{
+	static const char *const states[] = { "failing", "quiet", "not read", "waiting", "ok" };
+	static const struct { const char *title; int width, from; } columns[] = {
+		{ "Posts", 11, 64 }, { "Newest", 8, 40 }, { "Opened", 10, 52 }, { "Updated", 9, 76 },
+	}; /* "from" is the width of the terminal where the column is shown */
+	const char *const colors[] = { theme->warn, theme->star, theme->source, theme->dim,
+	                               theme->dim };
+	int i = health_top + y - 1, name = cols - 12, to;
+	const struct health *d = y && i < nhealth ? &health[i] : NULL;
+	const struct feed *f = d ? &feeds[d->feed] : NULL;
+	const char *code = theme->dim, *dim = theme->dim;
+	char tmp[32];
+	size_t k;
+
+	if (y && !d)
+		return;
+	for (k = 0; k < LEN(columns); k++)
+		name -= cols >= columns[k].from ? columns[k].width : 0;
+	if (d) {
+		code = d->state < WAITING ? theme->unread : theme->read;
+		if (i == health_sel)
+			code = dim = theme->select;
+	}
+	put(code, " ");
+	put_field(d && i != health_sel ? colors[d->state] : code,
+	          !d ? "State" : f->busy ? "updating" : states[d->state], 10);
+	put_field(code, d ? feed_name(f) : "Feed", name > 0 ? name : 0);
+	for (k = 0; k < LEN(columns); k++) {
+		const char *s = columns[k].title;
+		if (cols < columns[k].from)
+			continue;
+		if (d && k == 0)
+			s = format_rate(d->gap, tmp, sizeof tmp);
+		else if (d && k == 1)
+			s = d->newest ? short_date(d->newest, tmp, sizeof tmp) : "-";
+		else if (d && k == 2)
+			snprintf(tmp, sizeof tmp, "%d/%d", d->opened, d->count), s = tmp;
+		else if (d)
+			s = f->s.h ? short_date(f->s.h->checked, tmp, sizeof tmp) : "-";
+		to = col + columns[k].width;
+		pad(dim, to - width_of(s));
+		put(dim, s);
+	}
+	pad(code, cols);
+}
+
 static void open_hyperlink(int n)
 {
 	char url[MAX_URL];
@@ -5226,6 +5460,8 @@ static void open_hyperlink(int n)
 	emits(url);
 	emits("\033\\");
 }
+
+static int probe_x = -1, probe_link; /* see link_at() */
 
 static void draw_line(int y)
 {
@@ -5263,6 +5499,8 @@ static void draw_line(int y)
 			put_char(next_char(&p, end));
 		if (hyperlinks)
 			emits("\033]8;;\033\\");
+		if (probe_x >= margin && probe_x < col)
+			probe_link = l->kind == B_SELF ? 0 : link;
 		return;
 	}
 	if (style == M_LINK) {
@@ -5271,6 +5509,7 @@ static void draw_line(int y)
 	}
 	while (p < end) {
 		uint32_t c = next_char(&p, end);
+		int from = col;
 		if (c >= M_PLAIN && c <= M_NUMBER) {
 			if (in_link)
 				emits("\033]8;;\033\\");
@@ -5285,9 +5524,26 @@ static void draw_line(int y)
 		        style == M_CODE ? theme->code : l->kind == B_HEADING ? plain :
 		        style == M_BOLD ? theme->strong : style == M_EM ? theme->em : plain);
 		put_char(c);
+		if (probe_x >= from && probe_x < col && (style == M_LINK || style == M_NUMBER))
+			probe_link = link;
 	}
 	if (in_link)
 		emits("\033]8;;\033\\");
+}
+
+/* The number of the link at a place of the article, or -1. The line is drawn
+ * once more without sending it, so this always agrees with the screen. */
+static int link_at(int x, int y)
+{
+	size_t was = flen;
+
+	probe_x = x;
+	probe_link = -1;
+	begin_row();
+	draw_line(y);
+	probe_x = -1;
+	flen = was;
+	return probe_link;
 }
 
 static const char *const help_text[] = {
@@ -5299,9 +5555,10 @@ static const char *const help_text[] = {
 	"  Esc Left h         back",
 	"  r / R              update this feed / all feeds",
 	"  e                  edit the rules that hide, star or mark articles",
+	"  H                  feed health: which feeds fail, are quiet or not read",
 	"  t                  next color theme",
 	"  ?                  this help",
-	"  q                  back from an article, otherwise quit",
+	"  q                  back from an article or feed health, otherwise quit",
 	"",
 	"Feeds",
 	"  a                  add a feed",
@@ -5325,13 +5582,30 @@ static const char *const help_text[] = {
 	"  n p                next and previous article",
 	"  Space              next page, and at the end the next unread article",
 	"  1 2 3...           pick a numbered link for o and y",
+	"",
+	"Mouse",
+	"  Click              select, or pick a link; click again to open",
+	"  Right click        back",
+	"  Wheel              scroll",
+	"  Shift and drag     select text (Option in iTerm2)",
 };
 static int help_top;
+
+static int mouse_on; /* the terminal sends clicks */
+
+static void set_mouse(int on)
+{
+	if (mouse_on != on)
+		emits(on ? "\033[?1000h\033[?1006h" : "\033[?1006l\033[?1000l");
+	mouse_on = on;
+}
 
 static void render(void)
 {
 	int y, h = body_rows(), side = side_width(), at;
 
+	/* While text is typed, the mouse belongs to the terminal, for pasting. */
+	set_mouse(mouse && (!prompt || prompt >= P_REMOVE));
 	if (resized) {
 		struct winsize ws;
 		resized = 0;
@@ -5341,6 +5615,7 @@ static void render(void)
 		}
 		h = body_rows();
 		side = side_width();
+		view_follow = 1;
 		memset(row_hash, 0, sizeof row_hash);
 		emits("\033[0m\033[2J");
 		if (screen == S_ARTICLE) {
@@ -5349,13 +5624,21 @@ static void render(void)
 			article.top = where * article.n / 1000;
 		}
 	}
-	if (stale)
+	if (stale) {
 		build_list();
+		if (screen == S_HEALTH)
+			build_health();
+	}
 	at = view_line(view);
-	if (at < view_top)
+	if (view_follow && at < view_top)
 		view_top = at;
-	if (at >= view_top + h)
+	if (view_follow && at >= view_top + h)
 		view_top = at - h + 1;
+	view_follow = 0;
+	if (health_sel < health_top)
+		health_top = health_sel;
+	if (health_sel > health_top + h - 2)
+		health_top = h > 1 ? health_sel - h + 2 : health_sel;
 	if (sel < list_top)
 		list_top = sel;
 	if (sel >= list_top + h)
@@ -5380,6 +5663,8 @@ static void render(void)
 			                help_text[help_top + y] : "";
 			put(*s == ' ' ? NULL : theme->title, "  ");
 			put(*s == ' ' ? NULL : theme->title, s);
+		} else if (screen == S_HEALTH) {
+			draw_health(y);
 		} else if (screen == S_ARTICLE) {
 			draw_line(y);
 		} else {
@@ -5420,6 +5705,9 @@ static void tui_leave(void)
 	if (!in_tui)
 		return;
 	in_tui = 0;
+	set_mouse(0);
+	write_all(frame, flen);
+	flen = 0;
 	if (write(STDOUT_FILENO, s, sizeof s - 1) < 0)
 		return;
 	tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_tio);
@@ -5516,18 +5804,14 @@ static int run_command(const char *cmd, const char *what)
 	return n;
 }
 
-static void open_browser(const char *url)
+/* The command that opens links, or NULL. */
+static const char *find_browser(void)
 {
 	const char *cmd = browser ? browser : getenv("BROWSER");
 
-	if (!cmd || !*cmd) {
-		if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) {
-			say(1, "No browser is set here. Press y to copy the link instead.");
-			return;
-		}
-		cmd = "xdg-open";
-	}
-	run_command(cmd, url);
+	if (cmd && *cmd)
+		return cmd;
+	return getenv("DISPLAY") || getenv("WAYLAND_DISPLAY") ? "xdg-open" : NULL;
 }
 
 static void edit_rules(void)
@@ -5609,7 +5893,7 @@ static void request_update(int all)
 {
 	int i, n = 0;
 	for (i = 0; i < nfeeds; i++)
-		if (all || in_view(i)) {
+		if (all || (screen == S_HEALTH ? i == target_feed() : in_view(i))) {
 			feeds[i].wanted = !feeds[i].busy;
 			n++;
 		}
@@ -5652,7 +5936,7 @@ static void finish_folder(void)
 static void finish_time(void)
 {
 	char *s = trim(input), time[16];
-	int every = *s ? parse_time(s, strlen(s)) : -1, feed = view_feed(), k = view_folder();
+	int every = *s ? parse_time(s, strlen(s)) : -1, feed = target_feed(), k = view_folder();
 	int ok;
 
 	if (*s && every < 0) {
@@ -5709,10 +5993,14 @@ static void finish_prompt(int yes)
 		stale = 1;
 		break;
 	case P_REMOVE:
-		if (view_feed() >= 0 && !unsubscribe(view_feed()))
+		if (target_feed() >= 0 && !unsubscribe(target_feed()))
 			say(1, "Cannot write the feeds file");
 		build_views();
 		select_view(view);
+		if (screen == S_HEALTH) {
+			health_from = S_FEEDS;
+			build_health();
+		}
 		break;
 	case P_FOLDER:
 		finish_folder();
@@ -5721,7 +6009,7 @@ static void finish_prompt(int yes)
 		finish_time();
 		break;
 	case P_READ:
-		set_flag(list, nlist, F_READ, 1);
+		set_flag(list, nlist, F_READ | F_SKIP, 1);
 		current_id = 0;
 		stale = 1;
 		break;
@@ -5730,7 +6018,7 @@ static void finish_prompt(int yes)
 
 static void ask(int what)
 {
-	int feed = view_feed(), every;
+	int feed = target_feed(), every;
 
 	prompt = what;
 	input[0] = 0;
@@ -5749,11 +6037,46 @@ static void ask(int what)
 
 enum {
 	K_ESC = 27, K_UP = 256, K_DOWN, K_LEFT, K_RIGHT, K_HOME, K_END, K_PGUP,
-	K_PGDN, K_OTHER,
+	K_PGDN, K_MOUSE, K_OTHER,
 };
 
 static unsigned char keys[256];
 static size_t nkeys;
+static struct { int button, x, y; } pointer; /* of K_MOUSE; counted from 1 */
+
+/* Take a mouse report, "ESC [ < button ; x ; y M" or the older "ESC [ M" and
+ * three bytes. The button becomes -1 if it was released. */
+static int take_mouse(void)
+{
+	int v[3] = { 0 }, i = 0, k = K_MOUSE;
+	size_t n = 3;
+
+	if (keys[2] == 'M') {
+		if (nkeys < 6)
+			return -1;
+		for (; n < 6; n++)
+			v[n - 3] = keys[n] - 32;
+		v[0] = v[0] == 3 ? -1 : v[0];
+	} else {
+		for (; n < nkeys && (keys[n] < 0x40 || keys[n] > 0x7E); n++)
+			if (keys[n] == ';')
+				i++;
+			else if (keys[n] >= '0' && keys[n] <= '9' && i < 3)
+				v[i] = (v[i] * 10 + keys[n] - '0') % 10000;
+		if (n == nkeys)
+			return -1;
+		if (keys[n] != 'M' && keys[n] != 'm')
+			k = K_OTHER;
+		if (keys[n++] == 'm')
+			v[0] = -1;
+	}
+	pointer.button = v[0];
+	pointer.x = v[1];
+	pointer.y = v[2];
+	nkeys -= n;
+	memmove(keys, keys + n, nkeys);
+	return k;
+}
 
 /* Take one key from the buffer. Returns -1 if an escape sequence is cut. */
 static int take_key(void)
@@ -5761,6 +6084,8 @@ static int take_key(void)
 	size_t n = 1;
 	int k = keys[0], number = 0;
 
+	if (k == 27 && nkeys > 2 && keys[1] == '[' && (keys[2] == '<' || keys[2] == 'M'))
+		return take_mouse();
 	if (k == 27 && nkeys > 1 && (keys[1] == '[' || keys[1] == 'O')) {
 		for (n = 2; n < nkeys && (keys[n] < 0x40 || keys[n] > 0x7E); n++)
 			if (keys[n] >= '0' && keys[n] <= '9')
@@ -5826,6 +6151,8 @@ static void move_by(int d)
 		article.top += d;
 	else if (screen == S_ITEMS)
 		select_item(sel + d);
+	else if (screen == S_HEALTH)
+		select_health(health_sel + d);
 	else
 		select_view(view + d);
 	if (article.top < 0)
@@ -5835,7 +6162,9 @@ static void move_by(int d)
 
 static void go_back(void)
 {
-	if (screen == S_ARTICLE) {
+	if (screen == S_HEALTH) {
+		screen = health_from;
+	} else if (screen == S_ARTICLE) {
 		screen = S_ITEMS;
 		stale = 1;
 	} else if (*search) {
@@ -5974,7 +6303,7 @@ static void handle_key(int k)
 		help_top = 0;
 		return;
 	case 'q':
-		if (screen == S_ARTICLE)
+		if (screen >= S_ARTICLE)
 			go_back();
 		else
 			quit = 1;
@@ -5991,6 +6320,27 @@ static void handle_key(int k)
 		return;
 	}
 
+	if (screen == S_HEALTH) {
+		int feed = target_feed();
+		if (k == 'H') {
+			go_back();
+		} else if (feed >= 0 && (k == 'd' || k == 'i')) {
+			ask(k == 'd' ? P_REMOVE : P_TIME);
+		} else if (feed >= 0 && (k == '\r' || k == '\n' || k == K_RIGHT || k == 'l')) {
+			select_row(-1, feed);
+			screen = nlist ? S_ITEMS : S_FEEDS;
+			select_item(sel);
+		}
+		return;
+	}
+	if (k == 'H' && screen != S_ARTICLE) {
+		health_from = screen;
+		screen = S_HEALTH;
+		health_key = 0;
+		health_sel = health_top = 0;
+		build_health();
+		return;
+	}
 	if (screen == S_ARTICLE) {
 		if (k == ' ') {
 			page_or_next();
@@ -6049,7 +6399,10 @@ static void handle_key(int k)
 		full_article(k == 'F');
 	} else if (k == 'm' || k == 's') { /* on the list, go on to the next article */
 		uint32_t flag = k == 'm' ? F_READ : F_STAR;
-		set_flag(&list[sel], 1, flag, !(rec_of(&list[sel])->flags & flag));
+		int on = !(rec_of(&list[sel])->flags & flag);
+		if (k == 'm' && (screen == S_ITEMS || !on))
+			flag |= F_SKIP;
+		set_flag(&list[sel], 1, flag, on);
 		if (stale)
 			build_list();
 		if (screen == S_ITEMS && k == 'm')
@@ -6058,12 +6411,147 @@ static void handle_key(int k)
 			say(0, k == 's' ? rec_of(&list[sel])->flags & F_STAR ? "Starred" :
 			    "Star removed" : rec_of(&list[sel])->flags & F_READ ?
 			    "Marked as read" : "Marked as unread");
+	} else if (k == 'o' && !find_browser()) {
+		say(1, "No browser is set here. Press y to copy the link instead.");
 	} else if ((k == 'o' || k == 'y') && target_url(url, sizeof url)) {
 		if (k == 'o')
-			open_browser(url);
+			run_command(find_browser(), url);
 		else
 			copy_text(url);
 	}
+}
+
+/* ------------------------------------------------------------------- mouse */
+
+/* Is a column of the screen in the feed list? */
+static int in_feeds(int x)
+{
+	return is_wide() ? x < side_width() : screen == S_FEEDS;
+}
+
+static int clamp(int v, int max)
+{
+	return v > max && max > 0 ? max : v < 0 || max <= 0 ? 0 : v;
+}
+
+/* Scroll what is under the pointer. The selected article comes along so that it
+ * stays in sight, but the feed does not, as that would change the articles. */
+static void turn_wheel(int x, int d)
+{
+	int h = body_rows();
+
+	if (help || screen == S_ARTICLE) {
+		move_by(d);
+	} else if (screen == S_HEALTH) {
+		health_top = clamp(health_top + d, nhealth - h + 1);
+		if (health_sel < health_top)
+			select_health(health_top);
+		else if (health_sel > health_top + h - 2)
+			select_health(health_top + h - 2);
+	} else if (in_feeds(x)) {
+		view_top = clamp(view_top + d, view_line(nviews - 1) - h + 1);
+	} else if (nlist) {
+		list_top = clamp(list_top + d, nlist - h);
+		if (sel < list_top)
+			select_item(list_top);
+		else if (sel >= list_top + h)
+			select_item(list_top + h - 1);
+	}
+	dirty = 1;
+}
+
+/* Returns 1 if the click did more than select. */
+static int click_feed(int x, int y)
+{
+	int at = view_top + y, v = at < V_FIRST ? at : at - 1, again, folder;
+
+	if (at == V_FIRST || v >= nviews)
+		return 0;
+	again = v == view && screen == S_FEEDS;
+	folder = v >= V_FIRST && views[v].feed < 0;
+	screen = S_FEEDS;
+	current_id = 0;
+	stale = 1;
+	if (v != view)
+		select_view(v);
+	if (folder && (x < 3 || (again && is_wide())))
+		toggle_folder();
+	else if (again && !is_wide())
+		handle_key('\r');
+	else
+		return 0;
+	return 1;
+}
+
+static int click(int x, int y)
+{
+	int i;
+
+	if (screen == S_ARTICLE) {
+		i = link_at(x, y);
+		if (i >= 0 && i == article.picked) {
+			handle_key(find_browser() ? 'o' : 'y');
+			return 1;
+		}
+		article.picked = i;
+		return 0;
+	}
+	if (screen == S_HEALTH) {
+		i = health_top + y - 1;
+		if (y < 1 || i >= nhealth)
+			return 0;
+		if (i == health_sel) {
+			handle_key('\r');
+			return 1;
+		}
+		select_health(i);
+		return 0;
+	}
+	if (in_feeds(x))
+		return click_feed(x, y);
+	i = list_top + y;
+	if (i >= nlist || (is_wide() && x == side_width()))
+		return 0;
+	if (screen == S_ITEMS && i == sel) {
+		handle_key('\r');
+		return 1;
+	}
+	screen = S_ITEMS;
+	select_item(i);
+	return 0;
+}
+
+static void handle_mouse(void)
+{
+	static int64_t last;      /* the second click of a double click must not */
+	static int last_x, last_y; /* hit what the first one opened */
+	int x = pointer.x - 1, y = pointer.y - 2, b = pointer.button;
+	struct timespec now;
+	int64_t ms;
+
+	if (prompt || (b != 0 && b != 2 && b != 64 && b != 65))
+		return; /* also when a key such as Shift is held */
+	if (b == 2) {
+		handle_key(K_ESC);
+		return;
+	}
+	if (*message) {
+		message[0] = 0;
+		dirty = 1;
+	}
+	if (b) {
+		turn_wheel(x, b == 64 ? -3 : 3);
+		return;
+	}
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	ms = now.tv_sec * 1000 + now.tv_nsec / 1000000;
+	if (help || x < 0 || x >= cols || y < 0 || y >= body_rows() ||
+	    (last && ms - last < 400 && x == last_x && y == last_y))
+		return;
+	dirty = 1;
+	last = click(x, y) ? ms : 0;
+	last_x = x;
+	last_y = y;
 }
 
 static void read_keys(void)
@@ -6095,7 +6583,10 @@ static void read_keys(void)
 		}
 		if (stale)
 			build_list();
-		handle_key(k);
+		if (k == K_MOUSE)
+			handle_mouse();
+		else
+			handle_key(k);
 	}
 }
 
@@ -6222,6 +6713,8 @@ static int set_option(const char *key, const char *value)
 		hyperlinks = parse_switch(value, key);
 	else if (!strcmp(key, "ascii"))
 		ascii = parse_switch(value, key);
+	else if (!strcmp(key, "mouse"))
+		mouse = parse_switch(value, key);
 	else if (!strcmp(key, "browser"))
 		browser = strdup(value);
 	else
