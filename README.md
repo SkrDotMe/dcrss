@@ -118,10 +118,17 @@ anyway, so that the computer wakes up only once for them.
 
 ### Full articles
 
-Many feeds carry only a summary. Press `f` on an article, and dcrss loads its web
-page and picks the article out of it, without the menus, comments and
-advertisements around it. The text is stored, so it is there the next time and the
-search finds it. Another `f` goes back to the text of the feed.
+Many feeds carry only a summary. When you open such an article, dcrss loads its
+web page and picks the article out of it, without the menus, comments and
+advertisements around it. The summary is shown until the page is ready, which
+usually takes less than a second. The text is stored, so it is there the next time
+and the search finds it. `f` switches between the text of the page and that of the
+feed, and `F` loads the page again.
+
+A text of the feed with more than about 300 words is taken to be the whole article,
+and its page is loaded only when you press `f`. A page that has no article, or no
+more text than the feed, is not loaded again by itself. Put `load_pages = no` in the
+configuration file to load pages only with `f`.
 
 The article is found by looking at where the text of the page is, so now and then
 something is missing or extra. It does not work for pages that are made by
@@ -224,6 +231,7 @@ browser = w3m
 | `keep` | `200` | how many articles to keep of each feed |
 | `width` | `80` | the longest line of an article |
 | `unread_only` | `no` | start with only unread articles shown |
+| `load_pages` | `yes` | load the [web page](#full-articles) of an article that has only a summary when it is opened |
 | `hyperlinks` | `yes` | make links clickable |
 | `mouse` | `yes` | use the mouse |
 | `ascii` | `no` | use only ASCII characters |
@@ -316,15 +324,15 @@ Feeds are data from strangers, so:
   such or as entities. Characters that reorder or hide text are dropped too.
 - Certificates are checked, and a feed cannot redirect from https to http.
 - Only http and https addresses are used, and links are never opened by
-  themselves. `f` loads the page without cookies and runs no scripts.
+  themselves. Web pages are loaded without cookies, and no scripts are run.
 - The size of responses is limited, also after decompression.
 - Images, scripts and trackers are not loaded. Images show their description.
 
 ## Limits
 
 - Feeds that need a password are not supported, nor is JSON Feed.
-- Web pages are loaded one at a time and only when you press `f`, never by
-  themselves.
+- Web pages are loaded one at a time, only for the article that you open, never in
+  the background for the others.
 
 ## Terminal notes
 

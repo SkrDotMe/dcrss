@@ -305,6 +305,8 @@ class Home:
         self.write("config", config)
 
     def write(self, name, text):
+        if name == "config" and "load_pages" not in text:
+            text += "load_pages = no\n"  # the links of the tests lead to the internet
         with open(f"{self.dir}/.config/dcrss/{name}", "w") as f:
             f.write(text)
 
@@ -1170,6 +1172,57 @@ ARTICLE = f"""<!DOCTYPE html><html><head><meta charset="windows-1252"><title>Sit
 <footer><p>Footer text. {LONG}</p></footer></body></html>"""
 
 
+def load_on_open(url, feed):
+    """Articles with only a summary get the text of their page when opened."""
+    Server.pages["/opened"] = (200, {}, feed(["full", "long", "none", "broken"]))
+    home = Home(f"{url}/opened\n", "interval = 0\nload_pages = yes\n")
+    home.run("-u")
+
+    def loads(name):
+        return sum(path == f"/page/{name}" for path, _ in Server.log)
+
+    Server.log.clear()
+    t = Session(home, size=(100, 40)).keys("jj\r")
+    check("open: not when the list is shown", not loads("full"), Server.log)
+    t.keys("\r")
+    check("open: the page is loaded", t.wait("Lead paragraph.") and loads("full") == 1, t.text())
+    t.keys("f")
+    check("open: f shows the text of the feed", t.wait("Summary of full."), t.text())
+    t.keys("n")
+    check("open: a long text of the feed is enough", t.wait("Summary of long.") and not loads("long"),
+          Server.log)
+    t.keys("n")
+    check("open: no article on the page", t.wait("as the page could not be used: found no article"),
+          t.text())
+    check("open: and the text of the feed stays", "Summary of none." in t.text(), t.text())
+    t.keys("n")
+    check("open: a server error", t.wait("the server answered 500") and loads("broken") == 1, t.text())
+    t.keys("ppp").read(0.5)
+    check("open: an article seen again", loads("full") == 1 and "Lead paragraph." in t.text(), t.text())
+    t.keys("nn").read(0.5)
+    check("open: a page without an article is not loaded again", loads("none") == 1, Server.log)
+    t.keys("n").read(0.5)
+    check("open: but one with an error is", loads("broken") == 2, Server.log)
+    t.close()
+
+    # Pressing f while the page loads, and going on before it is ready
+    Server.pages["/page/full"] = lambda handler: (time.sleep(1), Server.pages["/full"])[1]
+    home = Home(f"{url}/opened\n", "interval = 0\nload_pages = yes\n")
+    home.run("-u")
+    t = Session(home, size=(100, 40)).keys("jj\r\r")
+    t.keys("f")
+    check("open: f while loading", t.wait("Lead paragraph.", 3), t.text())
+    t.close()
+    Server.pages["/page/full"] = Server.pages["/full"]
+
+    home = Home(f"{url}/opened\n")
+    home.run("-u")
+    Server.log.clear()
+    t = Session(home, size=(100, 40)).keys("jj\r\r").read(0.5)
+    check("open: load_pages = no", not loads("full") and "Summary of full." in t.text(), t.text())
+    t.close()
+
+
 def test_pages(url):
     pages = {
         "full": (200, {"Content-Type": "text/html"}, ARTICLE.encode("cp1252")),
@@ -1187,9 +1240,10 @@ def test_pages(url):
         return rss("".join(f"<item><title>{'The \u00c4 title' if name == 'full' else name}</title>"
                            f"<guid>{name}</guid><link>{url}/page/{name}</link><pubDate>Mon, "
                            f"{28 - n:02} Jun 2026 10:00:00 GMT</pubDate><description>Summary of {name}."
-                           f"{LONG * 2 if name == 'short' else ''}</description></item>"
+                           f"{LONG * 2 if name == 'short' else LONG * 10 if name == 'long' else ''}</description></item>"
                            for n, name in enumerate(names)) + more, "Pages")
     Server.pages["/pages"] = (200, {}, feed(pages))
+    load_on_open(url, feed)
     home = Home(f"{url}/pages\n")
     home.run("-u")
     t = Session(home, size=(100, 70))
