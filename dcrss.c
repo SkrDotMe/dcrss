@@ -43,7 +43,7 @@
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 
-#define VERSION       "1.3.1"
+#define VERSION       "1.4.0"
 #define MAX_ROWS      300
 #define MAX_COLS      600
 #define MAX_RESPONSE  (8u << 20)   /* bytes, also after decompression */
@@ -54,6 +54,7 @@
 #define MAX_URL       2048
 #define MAX_FEEDS     2000
 #define MAX_REDIRECTS 5
+#define SUMMARY       1500         /* a text with fewer visible characters is a summary */
 #define WORKERS       6            /* parallel downloads */
 #define IO_TIMEOUT    10           /* s, without any data */
 #define HTTP_TIMEOUT  30           /* s, one request */
@@ -81,6 +82,7 @@ static int hyperlinks = 1;
 static int only_unread;
 static int ascii, use_color = 1;
 static int mouse = 1;
+static int load_pages = 1;  /* when an article with only a summary is opened */
 static char *browser;
 
 static char config_dir[512], data_dir[512];
@@ -473,6 +475,7 @@ static const char *url_host(const char *url)
 #define F_HIDE 4u  /* by a rule */
 #define F_FULL 8u  /* the text of the web page follows that of the feed */
 #define F_SKIP 16u /* marked as read without opening it */
+#define F_TRIED 32u /* the web page has nothing more, so it is not loaded again */
 
 /* A feed file is a head, a table of articles from the newest to the oldest,
  * and strings. Titles come before texts, so that listing a feed touches few
@@ -4675,6 +4678,18 @@ static void show_article(void)
 	dirty = 1;
 }
 
+static void start_load(int automatic);
+
+/* Does the open article have only a summary, so that its page is loaded? */
+static int wants_page(void)
+{
+	const struct store *s = &feeds[list[sel].feed].s;
+	const struct rec *r = rec_of(&list[sel]);
+
+	return load_pages && !full_text(s, r) && !(r->flags & F_TRIED) &&
+	       is_http(str(s, r->link)) && text_length(str(s, r->body)) < SUMMARY;
+}
+
 static void open_article(void)
 {
 	if (!nlist)
@@ -4686,6 +4701,8 @@ static void open_article(void)
 		build_list();
 	article.feed_text = 0;
 	show_article();
+	if (wants_page())
+		start_load(1);
 }
 
 /* ------------------------------------------------------------- feed health */
@@ -4948,6 +4965,7 @@ static void read_reports(void)
 static pid_t loader;     /* loads the web page of one article */
 static int load_fd = -1;
 static uint64_t load_feed, load_id;
+static int load_auto;    /* not asked for with f */
 
 static int is_loading(void)
 {
@@ -4964,15 +4982,19 @@ static void end_load(void)
 	dirty = 1;
 }
 
-static void start_load(void)
+static void start_load(int automatic)
 {
 	char url[MAX_URL];
 	const struct store *s;
 	const struct rec *r;
 	int fds[2];
 
-	if (!nlist || is_loading())
+	if (!nlist)
 		return;
+	if (is_loading()) {
+		load_auto &= automatic; /* f was pressed while the page was loading */
+		return;
+	}
 	s = &feeds[list[sel].feed].s;
 	r = rec_of(&list[sel]);
 	if (!resolve_url(url, sizeof url, NULL, str(s, r->link), strlen(str(s, r->link)))) {
@@ -4989,6 +5011,7 @@ static void start_load(void)
 	}
 	load_feed = current_feed;
 	load_id = current_id;
+	load_auto = automatic;
 	loader = fork();
 	if (loader == 0) {
 		struct http c = { .fd = -1, .page = 1 };
@@ -5016,6 +5039,20 @@ static void start_load(void)
 	dirty = 1;
 }
 
+/* Is it no use to try again? */
+static int is_final(const char *error)
+{
+	static const char *const errors[] = { "found no article on the page",
+		"the page has no more text than the feed", "the link does not lead to a web page",
+		"not found (404)", "the server refused (403)" };
+	size_t i;
+
+	for (i = 0; i < LEN(errors); i++)
+		if (!strcmp(error, errors[i]))
+			return 1;
+	return 0;
+}
+
 /* The page has been stored, or there is an error message. */
 static void read_load(void)
 {
@@ -5037,13 +5074,20 @@ static void read_load(void)
 	}
 	if (sync_feed(&feeds[k]))
 		build_list();
+	if (n > 0 && is_final(error)) {
+		struct ref r = { .feed = k, .id = load_id }; /* set_flag() finds the item */
+		set_flag(&r, 1, F_TRIED, 1);
+	}
 	if (!here)
 		return;
 	if (n <= 0)
-		say(1, "Cannot load the page: it took too long");
+		say(!load_auto, "Cannot load the page: it took too long");
 	else if (*error)
-		say(1, "Cannot load the page: %s", error);
-	else if (screen == S_ARTICLE && nlist) {
+		say(!load_auto, "%s: %s", load_auto ? "The text of the feed, as the page could not "
+		    "be used" : "Cannot load the page", error);
+	else if (screen == S_ARTICLE && nlist && load_auto && article.feed_text) {
+		say(0, "The text of the web page is ready. Press f to see it.");
+	} else if (screen == S_ARTICLE && nlist) {
 		article.feed_text = 0;
 		show_article();
 	}
@@ -6258,7 +6302,7 @@ static void full_article(int again)
 		return;
 	r = rec_of(&list[sel]);
 	if (again || !full_text(&feeds[list[sel].feed].s, r))
-		start_load();
+		start_load(0);
 }
 
 static void page_or_next(void)
@@ -6777,6 +6821,8 @@ static int set_option(const char *key, const char *value)
 		ascii = parse_switch(value, key);
 	else if (!strcmp(key, "mouse"))
 		mouse = parse_switch(value, key);
+	else if (!strcmp(key, "load_pages"))
+		load_pages = parse_switch(value, key);
 	else if (!strcmp(key, "browser"))
 		browser = strdup(value);
 	else

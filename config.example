@@ -17,6 +17,10 @@ width = 80
 # Show only unread articles at the start. The key u switches.
 unread_only = no
 
+# Load the web page of an article that has only a summary when it is opened.
+# With no, pages are loaded only with the key f.
+load_pages = yes
+
 # Make links clickable in terminals that support it.
 hyperlinks = yes
 
