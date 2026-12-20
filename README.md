@@ -230,7 +230,10 @@ browser = w3m
 | `browser` | `$BROWSER` | command for `o`; `%url%` marks the place of the address |
 
 The browser command is not run in a shell, so quotes and pipes do not work in it.
-Without one, dcrss uses `xdg-open` if there is a graphical session.
+Without one, dcrss uses `xdg-open` if there is a graphical session. Browsers for the
+terminal work too, such as `w3m`, or [Chawan](https://chawan.net), which shows images
+in terminals that can: `browser = cha -o buffer.images=true %url%`. If the browser
+fails at once, its error message stays on the screen until you press a key.
 
 `feeds` has one feed on each line, and after the address a name if you do not like
 the one that the feed has. `[Name]` starts a folder, and `every=` sets the update
