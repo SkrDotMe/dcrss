@@ -43,7 +43,7 @@
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 
-#define VERSION       "1.3.0"
+#define VERSION       "1.3.1"
 #define MAX_ROWS      300
 #define MAX_COLS      600
 #define MAX_RESPONSE  (8u << 20)   /* bytes, also after decompression */
@@ -106,6 +106,13 @@ static uint64_t hash_bytes(const void *data, size_t n) /* FNV-1a */
 	while (n--)
 		h = (h ^ *p++) * 1099511628211u;
 	return h;
+}
+
+static int64_t mono_ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
 static int64_t mono_s(void)
@@ -5758,12 +5765,54 @@ static void setup_signals(void)
 
 /* ----------------------------------------------------------------- actions */
 
+/* Leave the output of a command on the screen until a key is pressed. */
+static void wait_for_key(void)
+{
+	static const char text[] = "Press any key to go back to dcrss. ";
+	struct termios t = saved_tio;
+	char c;
+
+	t.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG);
+	t.c_cc[VMIN] = 1;
+	t.c_cc[VTIME] = 0;
+	tcsetattr(STDIN_FILENO, TCSAFLUSH, &t);
+	write_all(text, sizeof text - 1);
+	while (read(STDIN_FILENO, &c, 1) < 0 && errno == EINTR)
+		;
+	tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_tio);
+	write_all("\n", 1);
+}
+
+/* Tell if a command failed. If it did so at once, the reason is probably on the
+ * screen, which would otherwise vanish before anyone can read it. */
+static void check_command(const char *name, int status, int64_t ms)
+{
+	char how[40];
+
+	if (WIFSIGNALED(status) && WTERMSIG(status) == SIGINT)
+		return;
+	if (WIFSIGNALED(status))
+		snprintf(how, sizeof how, "was killed by signal %d", WTERMSIG(status));
+	else
+		snprintf(how, sizeof how, "ended with exit status %d", WEXITSTATUS(status));
+	if (status && (ms < 3000 || WIFSIGNALED(status))) {
+		printf("\n%s %s.\n", name, how);
+		fflush(stdout);
+		wait_for_key();
+	}
+	if (status)
+		say(1, "%s %s", name, how);
+	else if (ms < 300)
+		say(0, "%s ended at once, without an error", name);
+}
+
 /* Run a command in the terminal and wait for it. There is no shell in between.
  * The argument goes to the place of %url% or to the end. */
 static int run_command(const char *cmd, const char *what)
 {
 	char *copy, *save = NULL, *arg, *argv[32];
 	int n = 0, placed = 0, status = 0;
+	int64_t start;
 	pid_t pid;
 
 	copy = strdup(cmd);
@@ -5784,6 +5833,7 @@ static int run_command(const char *cmd, const char *what)
 
 	tui_leave();
 	signal(SIGINT, SIG_IGN);
+	start = mono_ms();
 	pid = fork();
 	if (pid == 0) {
 		default_signals();
@@ -5792,12 +5842,14 @@ static int run_command(const char *cmd, const char *what)
 	}
 	while (pid > 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR)
 		;
+	n = pid > 0 && !(WIFEXITED(status) && WEXITSTATUS(status) == 127);
+	if (n)
+		check_command(argv[0], status, mono_ms() - start);
 	{
 		struct sigaction sa = { .sa_handler = on_signal };
 		sigaction(SIGINT, &sa, NULL);
 	}
 	tui_enter();
-	n = pid > 0 && !(WIFEXITED(status) && WEXITSTATUS(status) == 127);
 	if (!n)
 		say(1, "Cannot run %s", argv[0]);
 	free(copy);
@@ -6042,13 +6094,13 @@ enum {
 
 static unsigned char keys[256];
 static size_t nkeys;
-static struct { int button, x, y; } pointer; /* of K_MOUSE; counted from 1 */
+static struct { int button, x, y, up; } pointer; /* of K_MOUSE; counted from 1 */
 
 /* Take a mouse report, "ESC [ < button ; x ; y M" or the older "ESC [ M" and
- * three bytes. The button becomes -1 if it was released. */
+ * three bytes. "up" is set if a button was released. */
 static int take_mouse(void)
 {
-	int v[3] = { 0 }, i = 0, k = K_MOUSE;
+	int v[3] = { 0 }, i = 0, k = K_MOUSE, up;
 	size_t n = 3;
 
 	if (keys[2] == 'M') {
@@ -6056,7 +6108,7 @@ static int take_mouse(void)
 			return -1;
 		for (; n < 6; n++)
 			v[n - 3] = keys[n] - 32;
-		v[0] = v[0] == 3 ? -1 : v[0];
+		up = v[0] == 3;
 	} else {
 		for (; n < nkeys && (keys[n] < 0x40 || keys[n] > 0x7E); n++)
 			if (keys[n] == ';')
@@ -6067,12 +6119,12 @@ static int take_mouse(void)
 			return -1;
 		if (keys[n] != 'M' && keys[n] != 'm')
 			k = K_OTHER;
-		if (keys[n++] == 'm')
-			v[0] = -1;
+		up = keys[n++] == 'm';
 	}
 	pointer.button = v[0];
 	pointer.x = v[1];
 	pointer.y = v[2];
+	pointer.up = up;
 	nkeys -= n;
 	memmove(keys, keys + n, nkeys);
 	return k;
@@ -6521,14 +6573,25 @@ static int click(int x, int y)
 	return 0;
 }
 
+/* Clicks count when the button comes up. Otherwise the report of that could end
+ * up in the browser that a click on a link opens. */
 static void handle_mouse(void)
 {
+	static int down = -1, down_x, down_y;
 	static int64_t last;      /* the second click of a double click must not */
 	static int last_x, last_y; /* hit what the first one opened */
 	int x = pointer.x - 1, y = pointer.y - 2, b = pointer.button;
-	struct timespec now;
 	int64_t ms;
 
+	if (pointer.up) {
+		b = x == down_x && y == down_y ? down : -1;
+		down = -1;
+	} else if (b < 64) {
+		down = b;
+		down_x = x;
+		down_y = y;
+		return;
+	}
 	if (prompt || (b != 0 && b != 2 && b != 64 && b != 65))
 		return; /* also when a key such as Shift is held */
 	if (b == 2) {
@@ -6543,8 +6606,7 @@ static void handle_mouse(void)
 		turn_wheel(x, b == 64 ? -3 : 3);
 		return;
 	}
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	ms = now.tv_sec * 1000 + now.tv_nsec / 1000000;
+	ms = mono_ms();
 	if (help || x < 0 || x >= cols || y < 0 || y >= body_rows() ||
 	    (last && ms - last < 400 && x == last_x && y == last_y))
 		return;

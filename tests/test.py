@@ -217,6 +217,9 @@ class Session:
                     raise AssertionError(data[:60])
                 data = data[(csi or osc).end():]
                 continue
+            if not self.alternate:  # the output of another program
+                data = data[1:]
+                continue
             if data[0] == 13:
                 self.x = 0
                 data = data[1:]
@@ -1019,9 +1022,11 @@ def test_mouse(url):
     sent = len(t.raw)
     t.keys("\x1b[<0;5;5m").keys("\x1b[<35;5;5M").keys("\x1b[<4;5;5M").keys("\x1b[<1;5;5M")
     check("mouse: the rest is ignored", len(t.raw) == sent, t.raw[sent:])
-    t.keys("\x1b[<2;5;").keys("5M")
+    t.keys("\x1b[<2;5;5M\x1b[<2;6;5m")
+    check("mouse: released elsewhere", len(t.raw) == sent, t.raw[sent:])
+    t.keys("\x1b[<2;5;5M\x1b[<2;5;").keys("5m")
     check("mouse: a report in two parts", "Feed A" in t.line(0) and "Enter read" in t.line(29), t.text())
-    t.keys("\x1b[M" + chr(32 + 2) + chr(33 + 5) + chr(33 + 5))
+    t.keys("".join("\x1b[M" + chr(32 + b) + chr(33 + 5) + chr(33 + 5) for b in (2, 3)))
     check("mouse: old reports", "Enter articles" in t.line(29), t.text())
     t.mouse(50, 10, 64)
     t.keys("?").mouse(5, 5, 65)
@@ -1030,7 +1035,7 @@ def test_mouse(url):
     check("mouse: right click closes the help", "Feed A" in t.text(), t.text())
     t.keys("a")
     check("mouse: off while typing, for pasting", not t.modes, t.modes)
-    t.keys("\x1b[<0;5;5M").keys("\x1b")
+    t.keys("\x1b[<0;5;5M\x1b[<0;5;5m").keys("\x1b")
     check("mouse: on again", len(t.modes) == 2 and home.read() == feeds, t.modes)
     t.keys("A").mouse(5, 5).keys("n")
     check("mouse: a question needs a key", " 61 unread" not in t.line(0) and
@@ -1389,6 +1394,33 @@ def test_options(url):
     with open(f"{home.dir}/opened") as f:
         opened = f.read()
     check("options: browser", opened == "2,--new,http://example.com/1\n", opened)
+    check("options: a browser that ends at once", "ended at once, without an error" in t.line(29), t.line(29))
+    t.close()
+
+    def browse(script):
+        with open(f"{home.dir}/browser", "w") as f:
+            f.write(f"#!/bin/sh\n{script}\n")
+        t = Session(home)
+        return t.keys("jj\r\r").keys("o", 0.5)
+    t = browse("echo cannot start; exit 3")
+    check("options: the error of a browser stays", not t.alternate and b"cannot start" in t.raw[-200:] and
+          b"ended with exit status 3.\r\nPress any key" in t.raw[-200:], t.raw[-300:])
+    t.keys("q")
+    check("options: a key goes back", t.alternate and "ended with exit status 3" in t.line(29) and
+          "caf\u00e9" in t.text(), t.text())
+    t.close()
+    t = browse("kill -SEGV $$")
+    check("options: a browser that crashes", b"was killed by signal 11." in t.raw[-200:], t.raw[-300:])
+    t.keys("x").close()
+    t = browse("stty -a > " + home.dir + "/tty; read a; read b; echo \"$a,$b\" > " + home.dir + "/typed")
+    t.keys("one\r").keys("two\r")
+    with open(f"{home.dir}/typed") as f:
+        typed = f.read()
+    with open(f"{home.dir}/tty") as f:
+        tty = f.read().split()
+    check("options: a browser gets the keyboard", typed == "one,two\n" and
+          {"icanon", "echo", "isig", "icrnl"} <= set(tty), (typed, tty))
+    check("options: and gives it back", t.alternate and "caf\u00e9" in t.text(), t.text())
     t.close()
     for config, error in (("theme = pink", 'no theme "pink"'), ("what = 1", "unknown setting"),
                           ("x", "expected"), ("interval = 1", "at least 5")):
