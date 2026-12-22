@@ -9,7 +9,7 @@ _dcrss()
 	case $prev in
 	-t|--theme)
 		words=$("$1" --help 2>/dev/null |
-			sed -n '/^Themes:/,$ s/^  \([a-z]*\) .*/\1/p') ;;
+			sed -n '/^Themes:/,$ s/^  \([a-zA-Z0-9_-]*\) .*/\1/p') ;;
 	--import)
 		mapfile -t COMPREPLY < <(compgen -f -- "$cur")
 		return ;;
