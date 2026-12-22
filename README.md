@@ -376,6 +376,18 @@ the mouse does not wake up dcrss or use the network.
 everything that it sends to the terminal. `make debug test` does the same with the
 address and undefined behaviour sanitizers.
 
+### Optional: libraries for the debug build
+
+**You can skip this.** Building with `make`, installing and using dcrss do not need it.
+Only `make debug`, a build for developers, uses AddressSanitizer and
+UndefinedBehaviorSanitizer, which look for memory errors. If the linker then says
+`cannot find libasan.so`, install them:
+
+| System | Command |
+|---|---|
+| Fedora, RHEL, Rocky, Alma | `sudo dnf install libasan libubsan` |
+| Debian, Ubuntu | `sudo apt install build-essential`, which has them |
+
 ## License
 
 [MIT](LICENSE)
