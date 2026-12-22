@@ -5,7 +5,7 @@ It works well over SSH, loads full articles from the web when a feed has only a
 summary, hides what you do not want to read, tells which feeds have gone quiet, has
 many color themes and uses no CPU at all while it waits.
 
-![Feeds in folders and a list of unread articles in the dark theme](screenshots/list.png)
+![Feeds in folders and a list of unread articles in the midnight theme](screenshots/list.png)
 
 ![An article with a heading, code, a quote and numbered links](screenshots/article.png)
 
