@@ -3,7 +3,7 @@
 A lightweight RSS and Atom reader for the Linux terminal, written in plain C.
 It works well over SSH, loads full articles from the web when a feed has only a
 summary, hides what you do not want to read, tells which feeds have gone quiet, has
-twelve color themes and uses no CPU at all while it waits.
+many color themes and uses no CPU at all while it waits.
 
 ![Feeds in folders and a list of unread articles in the dark theme](screenshots/list.png)
 
@@ -53,7 +53,7 @@ An `!` marks a feed whose last update failed; select it to see why.
 | `i` | time between updates of the feed or the folder |
 | `r`, `R` | update the selected feed, update all |
 | `H` | [feed health](#feed-health): which feeds fail, are quiet or not read |
-| `t` | next color theme |
+| `t` | choose a color theme |
 | `?` | all keys |
 | `q`, `Ctrl-C` | quit |
 
@@ -195,21 +195,45 @@ get a link to your own machine:
 
 ### Themes
 
-![The same list in all twelve themes](screenshots/themes.png)
+![The same list in twelve themes](screenshots/themes.png)
 
 | Theme | |
 |---|---|
 | `default` | the 16 standard colors, so it follows the colors of your terminal |
-| `dark`, `light` | soft grey on almost black, black on white |
-| `paper` | dark ink on warm paper, easy on the eyes |
-| `nord`, `dracula`, `gruvbox`, `solarized` | close to the well-known palettes |
-| `teletext` | bright primary colors on black, like on an old TV |
+| `midnight` | dark blue with clear colors |
+| `nord`, `gruvbox`, `dracula`, `solarized`, `tokyo-night`, `catppuccin`, `rose-pine` | the well-known palettes |
+| `ember` | glowing reds and yellows |
+| `paper`, `snow` | light: warm and cool |
 | `green`, `amber` | old monitors |
+| `contrast` | strong colors on black, the easiest to read |
+| `colorblind` | nothing depends on telling red from green |
 | `mono` | no colors, only bold, dim and inverse text |
+| `terminal` | the 16 colors and the background of your terminal |
+| `aurora`, `forest`, `candy`, `lagoon`, `neon`, `fjord`, `harvest` | more colorful ones |
+| `slate`, `teletext` | calm grays; bright colors on black, like on an old TV |
 
-Press `t` to try them out, then choose one with `--theme nord`, or `theme = nord`
-in the configuration file. All but `default` and `mono` set their own background
-and need a terminal with 256 colors.
+Press `t` and go through them with the arrow keys. `Enter` keeps the one on the
+screen, `Esc` brings the old one back. It is saved as
+`theme = nord` in the configuration file; `--theme nord` chooses one for one time.
+All but `default`, `mono` and `terminal` need a terminal with 256 colors.
+
+### Settings shared by the dc programs
+
+This is optional. If you make the file `~/.config/dc/config`, all dc programs that
+know it take their theme from there, and choosing one in any of them changes it for
+all:
+
+```ini
+theme = nord
+background = theme   # or terminal: leave the background alone
+color = auto         # or none, 16, 256, true
+mouse = yes
+ascii = no
+```
+
+A theme on the command line or in the configuration file of dcrss goes before
+it. Your own themes can be in `~/.config/dc/themes/NAME.theme`, with lines such as
+`background = #101418`; the names of the colors are in `dckit.h`.
 
 ## Configuration
 

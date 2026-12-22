@@ -43,6 +43,9 @@
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 
+#define DCKIT_IMPLEMENTATION
+#include "dckit.h"
+
 #define VERSION       "1.4.0"
 #define MAX_ROWS      300
 #define MAX_COLS      600
@@ -3829,105 +3832,81 @@ static int run_update(struct feed **list, int n, int fd)
 
 /* ------------------------------------------------------------------ themes */
 
-/* The strings are SGR parameters. A theme with a background sets it in "base",
- * which every cell gets; the others keep the background of the terminal. */
-static const struct theme {
-	const char *name, *about, *base;
+/* The strings are SGR parameters. A theme with colors of its own sets them in
+ * "base", which every cell gets; the others keep those of the terminal. */
+struct theme {
+	const char *base;
 	const char *bar, *title, *dim, *unread, *read, *source, *select, *passive;
 	const char *warn, *star, *link, *code, *quote, *strong, *em;
-} themes[] = {
-	{ "default", "the 16 standard colors of your terminal", NULL,
-	  .bar = "7", .title = "1;36", .dim = "90", .unread = "1", .read = NULL,
+};
+
+/* The 16 standard colors of the terminal. */
+static const struct theme plain_theme = {
+	  .bar = "7", .title = "1;36", .dim = "90", .unread = "1",
 	  .source = "36", .select = "7", .passive = "1;4", .warn = "31",
 	  .star = "33", .link = "36", .code = "32", .quote = "95", .strong = "1",
-	  .em = "3" },
-	{ "dark", "soft grey on almost black", "38;5;250;48;5;234",
-	  .bar = "38;5;252;48;5;238", .title = "1;38;5;117", .dim = "38;5;242",
-	  .unread = "1;38;5;255", .read = "38;5;245", .source = "38;5;109",
-	  .select = "1;38;5;231;48;5;25", .passive = "38;5;255;48;5;237",
-	  .warn = "38;5;209", .star = "38;5;221", .link = "38;5;111",
-	  .code = "38;5;150", .quote = "38;5;146", .strong = "1;38;5;255",
-	  .em = "3;38;5;252" },
-	{ "light", "black on white", "38;5;237;48;5;231",
-	  .bar = "38;5;231;48;5;25", .title = "1;38;5;25", .dim = "38;5;245",
-	  .unread = "1;38;5;16", .read = "38;5;242", .source = "38;5;30",
-	  .select = "1;38;5;231;48;5;32", .passive = "38;5;16;48;5;254",
-	  .warn = "38;5;160", .star = "38;5;172", .link = "38;5;26",
-	  .code = "38;5;28", .quote = "38;5;96", .strong = "1;38;5;16",
-	  .em = "3;38;5;16" },
-	{ "paper", "dark ink on warm paper, easy on the eyes", "38;5;238;48;5;230",
-	  .bar = "38;5;230;48;5;95", .title = "1;38;5;88", .dim = "38;5;138",
-	  .unread = "1;38;5;234", .read = "38;5;243", .source = "38;5;94",
-	  .select = "1;38;5;230;48;5;131", .passive = "38;5;234;48;5;223",
-	  .warn = "38;5;160", .star = "38;5;166", .link = "38;5;24",
-	  .code = "38;5;64", .quote = "38;5;96", .strong = "1;38;5;234",
-	  .em = "3;38;5;234" },
-	{ "nord", "cold blue", "38;5;253;48;5;236",
-	  .bar = "38;5;254;48;5;60", .title = "1;38;5;110", .dim = "38;5;103",
-	  .unread = "1;38;5;255", .read = "38;5;247", .source = "38;5;108",
-	  .select = "1;38;5;236;48;5;110", .passive = "38;5;255;48;5;239",
-	  .warn = "38;5;174", .star = "38;5;222", .link = "38;5;116",
-	  .code = "38;5;150", .quote = "38;5;139", .strong = "1;38;5;255",
-	  .em = "3;38;5;255" },
-	{ "dracula", "purple and pink", "38;5;253;48;5;236",
-	  .bar = "38;5;255;48;5;61", .title = "1;38;5;212", .dim = "38;5;103",
-	  .unread = "1;38;5;231", .read = "38;5;247", .source = "38;5;141",
-	  .select = "1;38;5;236;48;5;141", .passive = "38;5;231;48;5;239",
-	  .warn = "38;5;203", .star = "38;5;228", .link = "38;5;117",
-	  .code = "38;5;84", .quote = "38;5;228", .strong = "1;38;5;215",
-	  .em = "3;38;5;228" },
-	{ "gruvbox", "retro orange and brown", "38;5;223;48;5;235",
-	  .bar = "38;5;235;48;5;214", .title = "1;38;5;208", .dim = "38;5;245",
-	  .unread = "1;38;5;230", .read = "38;5;248", .source = "38;5;109",
-	  .select = "1;38;5;235;48;5;142", .passive = "38;5;230;48;5;239",
-	  .warn = "38;5;167", .star = "38;5;214", .link = "38;5;109",
-	  .code = "38;5;142", .quote = "38;5;175", .strong = "1;38;5;230",
-	  .em = "3;38;5;230" },
-	{ "solarized", "the dark variant of the well-known palette",
-	  "38;5;246;48;5;234",
-	  .bar = "38;5;230;48;5;240", .title = "1;38;5;33", .dim = "38;5;241",
-	  .unread = "1;38;5;254", .read = "38;5;244", .source = "38;5;37",
-	  .select = "1;38;5;230;48;5;33", .passive = "38;5;254;48;5;236",
-	  .warn = "38;5;160", .star = "38;5;136", .link = "38;5;37",
-	  .code = "38;5;64", .quote = "38;5;61", .strong = "1;38;5;254",
-	  .em = "3;38;5;254" },
-	{ "teletext", "bright primary colors on black, like on an old TV",
-	  "38;5;231;48;5;16",
-	  .bar = "1;38;5;226;48;5;21", .title = "1;38;5;226", .dim = "38;5;51",
-	  .unread = "1;38;5;231", .read = "38;5;46", .source = "38;5;201",
-	  .select = "1;38;5;16;48;5;226", .passive = "1;38;5;16;48;5;51",
-	  .warn = "38;5;196", .star = "38;5;226", .link = "38;5;51",
-	  .code = "38;5;46", .quote = "38;5;201", .strong = "1;38;5;226",
-	  .em = "38;5;46" },
-	{ "green", "an old green monitor", "38;5;40;48;5;16",
-	  .bar = "38;5;16;48;5;34", .title = "1;38;5;46", .dim = "38;5;28",
-	  .unread = "1;38;5;46", .read = "38;5;34", .source = "38;5;34",
-	  .select = "1;38;5;16;48;5;46", .passive = "38;5;46;48;5;22",
-	  .warn = "1;38;5;154", .star = "38;5;154", .link = "4;38;5;40",
-	  .code = "38;5;77", .quote = "38;5;34", .strong = "1;38;5;46",
-	  .em = "38;5;77" },
-	{ "amber", "an old amber monitor", "38;5;214;48;5;16",
-	  .bar = "38;5;16;48;5;172", .title = "1;38;5;220", .dim = "38;5;130",
-	  .unread = "1;38;5;220", .read = "38;5;172", .source = "38;5;172",
-	  .select = "1;38;5;16;48;5;220", .passive = "38;5;220;48;5;94",
-	  .warn = "1;38;5;229", .star = "38;5;229", .link = "4;38;5;214",
-	  .code = "38;5;179", .quote = "38;5;172", .strong = "1;38;5;220",
-	  .em = "38;5;179" },
-	{ "mono", "no colors, only bold, dim and inverse text", NULL,
-	  .bar = "7", .title = "1", .dim = "2", .unread = "1", .read = NULL,
+	  .em = "3" };
+/* No colors, only bold, dim and inverse text. */
+static const struct theme mono_theme = {
+	  .bar = "7", .title = "1", .dim = "2", .unread = "1",
 	  .source = "2", .select = "7", .passive = "1;4", .warn = "1", .star = "1",
-	  .link = "4", .code = NULL, .quote = NULL, .strong = "1", .em = NULL },
-};
-enum { NTHEMES = LEN(themes) };
-static const struct theme *theme = themes;
+	  .link = "4", .strong = "1" };
 
-static const struct theme *find_theme(const char *name)
+static const struct theme *theme = &plain_theme;
+static int theme_no;            /* its number in dckit.h */
+static int own_background = 1;  /* 0: the themes keep that of the terminal */
+static int color_bits = 8;
+
+/* One SGR code: attributes, text and background; -1 leaves a color out. */
+static const char *code_of(const char *attr, int64_t fg, int64_t bg)
 {
-	int i;
-	for (i = 0; i < NTHEMES; i++)
-		if (!strcmp(themes[i].name, name))
-			return &themes[i];
-	return NULL;
+	static char codes[16][64];
+	static unsigned next;
+	char *out = codes[next++ % LEN(codes)], a[24] = "", b[24] = "";
+
+	if (fg >= 0)
+		dk_sgr(a, sizeof a, (uint32_t)fg, 0, color_bits);
+	if (bg >= 0)
+		dk_sgr(b, sizeof b, (uint32_t)bg, 1, color_bits);
+	snprintf(out, sizeof codes[0], "%s%s%s%s", attr, a, *a && *b ? ";" : "", b);
+	return out;
+}
+
+static void use_theme(int i)
+{
+	static struct theme made; /* it has as many codes as code_of() keeps */
+	const struct dk_theme *t;
+	const uint32_t *c;
+	double ink; /* the series are for charts: too pale for text on white */
+
+	if (!use_color)
+		i = dk_theme_find("mono");
+	t = dk_theme_get(i);
+	c = t->c;
+	theme_no = i;
+	if (t->kind == DK_MONO || t->kind == DK_DEFAULT || t->kind == DK_TERMINAL ||
+	    color_bits < 8) {
+		theme = t->kind == DK_MONO ? &mono_theme : &plain_theme;
+		return;
+	}
+	ink = t->kind == DK_LIGHT ? 0.4 : 0;
+	made.base = code_of("", c[DK_TEXT], own_background ? (int64_t)c[DK_BG] : -1);
+	made.bar = code_of("", c[DK_BRIGHT], c[DK_LINE]);
+	made.title = code_of("1;", c[DK_ACCENT], -1);
+	made.dim = code_of("", c[DK_DIM], -1);
+	made.unread = code_of("1;", c[DK_BRIGHT], -1);
+	made.read = code_of("", dk_mix(c[DK_DIM], c[DK_TEXT], 0.4), -1);
+	made.source = code_of("", c[DK_ACCENT2], -1);
+	made.select = code_of("1;", c[DK_SEL_FG], c[DK_SEL_BG]);
+	made.passive = code_of("", c[DK_BRIGHT], c[DK_PANEL]);
+	made.warn = code_of("", c[DK_BAD], -1);
+	made.star = code_of("", c[DK_WARN], -1);
+	made.link = code_of("", dk_mix(c[DK_S3], c[DK_BRIGHT], ink), -1);
+	made.code = code_of("", c[DK_GOOD], -1);
+	made.quote = code_of("", dk_mix(c[DK_S4], c[DK_BRIGHT], ink), -1);
+	made.strong = code_of("1;", c[DK_BRIGHT], -1);
+	made.em = code_of("3;", c[DK_BRIGHT], -1);
+	theme = &made;
 }
 
 /* ------------------------------------------------------------------ output */
@@ -3968,7 +3947,8 @@ static void set_sgr(const char *code)
 		emits(theme->base);
 	}
 	if (code) {
-		emits(";");
+		/* tmux ignores a sequence of more than 64 bytes. */
+		emits(theme->base ? "m\033[" : ";");
 		emits(code);
 	}
 	emits("m");
@@ -5607,8 +5587,8 @@ static const char *const help_text[] = {
 	"  r / R              update this feed / all feeds",
 	"  e                  edit the rules that hide, star or mark articles",
 	"  H                  feed health: which feeds fail, are quiet or not read",
-	"  t                  next color theme",
-	"  ?                  this help",
+	"  t                  choose a color theme",
+	"  ? F1               this help",
 	"  q                  back from an article or feed health, otherwise quit",
 	"",
 	"Feeds",
@@ -6133,7 +6113,7 @@ static void ask(int what)
 
 enum {
 	K_ESC = 27, K_UP = 256, K_DOWN, K_LEFT, K_RIGHT, K_HOME, K_END, K_PGUP,
-	K_PGDN, K_MOUSE, K_OTHER,
+	K_PGDN, K_F1, K_MOUSE, K_OTHER,
 };
 
 static unsigned char keys[256];
@@ -6200,10 +6180,12 @@ static int take_key(void)
 		case 'H': k = K_HOME; break;
 		case 'F': k = K_END; break;
 		case 'M': k = '\r'; break;
+		case 'P': k = K_F1; break;
 		case '~':
 			k = number == 1 || number == 7 ? K_HOME :
 			    number == 4 || number == 8 ? K_END :
-			    number == 5 ? K_PGUP : number == 6 ? K_PGDN : K_OTHER;
+			    number == 5 ? K_PGUP : number == 6 ? K_PGDN :
+			    number == 11 ? K_F1 : K_OTHER;
 			break;
 		default: k = K_OTHER;
 		}
@@ -6329,18 +6311,63 @@ static void suspend(void)
 	tui_enter();
 }
 
+static int picking, theme_was; /* choosing a theme, and the one before it */
+
+static void show_theme(int step)
+{
+	int n = dk_theme_count();
+	use_theme((theme_no + step + n) % n);
+	say(0, "Theme: %s   Up Down choose  Enter keep  Esc cancel",
+	    dk_theme_get(theme_no)->name);
+}
+
+static void keep_theme(void)
+{
+	char path[600], how[100];
+	const char *name = dk_theme_get(theme_no)->name;
+	snprintf(path, sizeof path, "%s/config", config_dir);
+	int failed = dk_save_theme(path, name, how, sizeof how);
+	say(failed, "Theme: %s, %s", name, how);
+}
+
+static void pick_key(int k)
+{
+	switch (k) {
+	case 't': case 'j': case ' ': case K_DOWN: case K_RIGHT:
+		show_theme(1);
+		break;
+	case 'T': case 'k': case K_UP: case K_LEFT:
+		show_theme(-1);
+		break;
+	case '\r': case '\n':
+		picking = 0;
+		keep_theme();
+		break;
+	case K_ESC: case 'q':
+		picking = 0;
+		use_theme(theme_was);
+		message[0] = 0;
+		dirty = 1;
+		break;
+	}
+}
+
 static void handle_key(int k)
 {
 	int h = body_rows();
 	char url[MAX_URL];
 
-	if (*message) {
-		message[0] = 0;
-		dirty = 1;
-	}
 	if (k == 3 && !prompt) {
 		quit = 1;
 		return;
+	}
+	if (picking) {
+		pick_key(k);
+		return;
+	}
+	if (*message) {
+		message[0] = 0;
+		dirty = 1;
 	}
 	if (prompt) {
 		prompt_key(k);
@@ -6353,7 +6380,7 @@ static void handle_key(int k)
 		if (k == K_ESC)
 			return;
 	}
-	if (help && (k == K_ESC || k == 'q' || k == '?' || k == '\r' || k == K_LEFT)) {
+	if (help && (k == K_ESC || k == 'q' || k == '?' || k == K_F1 || k == '\r' || k == K_LEFT)) {
 		help = 0;
 		dirty = 1;
 		return;
@@ -6378,11 +6405,11 @@ static void handle_key(int k)
 		move_by(1 << 24);
 		return;
 	case 't':
-		theme = themes + (theme - themes + 1) % NTHEMES;
-		if (use_color)
-			say(0, "Theme: %s", theme->name);
-		else
-			theme = find_theme("mono");
+		if (use_color) {
+			picking = 1;
+			theme_was = theme_no;
+			show_theme(0);
+		}
 		return;
 	case 12: /* Ctrl-L */
 		resized = 1;
@@ -6394,7 +6421,7 @@ static void handle_key(int k)
 	if (help)
 		return;
 	switch (k) {
-	case '?':
+	case '?': case K_F1:
 		help = dirty = 1;
 		help_top = 0;
 		return;
@@ -6627,6 +6654,9 @@ static void handle_mouse(void)
 	int x = pointer.x - 1, y = pointer.y - 2, b = pointer.button;
 	int64_t ms;
 
+	if (picking)
+		return;
+
 	if (pointer.up) {
 		b = x == down_x && y == down_y ? down : -1;
 		down = -1;
@@ -6798,8 +6828,8 @@ static void set_interval(const char *s)
 
 static void set_theme(const char *name)
 {
-	theme = find_theme(name);
-	if (!theme)
+	theme_no = dk_theme_find(name);
+	if (theme_no < 0)
 		die("no theme \"%s\"; dcrss --help lists them", name);
 }
 
@@ -6876,8 +6906,14 @@ static void usage(FILE *f)
 	      "  -h, --help            show this help\n"
 	      "  -V, --version         show the version\n"
 	      "\nThemes:\n", f);
-	for (i = 0; i < NTHEMES; i++)
-		fprintf(f, "  %-10s %s\n", themes[i].name, themes[i].about);
+	for (i = 0; i < dk_theme_count(); i++) {
+		const struct dk_theme *t = dk_theme_get(i);
+		fprintf(f, "  %-12s %s\n", t->name,
+		        t->kind == DK_DEFAULT || t->kind == DK_TERMINAL ?
+		        "the 16 standard colors of your terminal" :
+		        t->kind == DK_MONO ? "no colors, only bold, dim and inverse text" :
+		        t->kind == DK_LIGHT ? "light" : "dark");
+	}
 }
 
 static void sync_all(void)
@@ -7075,8 +7111,10 @@ static void check_terminal(void)
 int main(int argc, char **argv)
 {
 	const char *action = NULL, *file = NULL, *name = NULL;
+	struct dk_config shared;
 	int i;
 
+	dk_load(&shared); /* first, because it has themes of the user */
 	for (i = 1; i < argc; i++) { /* these work even if the files are broken */
 		if (is_option(argv[i], "-h", "--help")) {
 			usage(stdout);
@@ -7089,6 +7127,17 @@ int main(int argc, char **argv)
 	}
 	check_terminal();
 	find_dirs();
+	/* What all dc programs share. The program's own settings replace it. */
+	if (shared.theme >= 0)
+		theme_no = shared.theme;
+	if (shared.mouse >= 0)
+		mouse = shared.mouse;
+	if (shared.ascii > 0)
+		ascii = 1;
+	if (shared.color == 0)
+		use_color = 0;
+	own_background = shared.background != 0;
+	color_bits = shared.color > 0 ? shared.color : dk_color_bits();
 	read_config();
 	for (i = 1; i < argc; i++) {
 		const char *arg = argv[i], *value = i + 1 < argc ? argv[i + 1] : NULL;
@@ -7119,8 +7168,7 @@ int main(int argc, char **argv)
 			}
 		}
 	}
-	if (!use_color)
-		theme = find_theme("mono");
+	use_theme(theme_no);
 	umask(077);
 	read_feeds();
 	load_rules();

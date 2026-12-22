@@ -1,8 +1,9 @@
 # Copy this file to ~/.config/dcrss/config. These are the default values.
 
-# default, dark, light, paper, nord, dracula, gruvbox, solarized, teletext,
-# green, amber or mono
-theme = default
+# default, midnight, nord, gruvbox, dracula, solarized, ember, paper, snow, green,
+# amber, contrast, colorblind, mono, terminal and more; dcrss --help lists them all.
+# The key t shows them and changes this line. Leave it out to use ~/.config/dc/config.
+#theme = default
 
 # Time between updates, such as 30m, 6h or 1d, or 0 to update only by hand. Feeds
 # and folders can have a time of their own; press i on one.
@@ -25,10 +26,10 @@ load_pages = yes
 hyperlinks = yes
 
 # Use the mouse. Hold Shift to select text while this is on.
-mouse = yes
+#mouse = yes
 
 # Use only ASCII characters.
-ascii = no
+#ascii = no
 
 # Command for the key o. The default is $BROWSER, or xdg-open in a graphical
 # session. The address replaces %url%, or is added to the end.

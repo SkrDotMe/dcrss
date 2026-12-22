@@ -29,8 +29,10 @@ import unicodedata
 import zlib
 
 PROGRAM = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else ""
-THEMES = ["default", "dark", "light", "paper", "nord", "dracula", "gruvbox",
-          "solarized", "teletext", "green", "amber", "mono"]
+THEMES = ["default", "midnight", "nord", "gruvbox", "dracula", "solarized", "ember",
+          "paper", "green", "snow", "amber", "contrast", "colorblind", "mono", "terminal",
+          "aurora", "forest", "candy", "lagoon", "neon", "fjord", "harvest",
+          "tokyo-night", "catppuccin", "rose-pine", "slate", "teletext"]
 failures = 0
 
 
@@ -1422,12 +1424,43 @@ def test_options(url):
         has_color = any("38;5" in cell[1] for cell in t.cells.values())
         fill = len(t.cells) == t.cols * t.rows
         check(f"theme: {theme}", f"\n  {theme} " in out and t.close() == 0 and
-              has_color == (theme not in ("default", "mono")) and fill == has_color)
+              has_color == (theme not in ("default", "mono", "terminal")) and fill == has_color)
     t = Session(home)
+    t.keys("t")
     for _ in THEMES:
         t.keys("t", 0.05)
     check("theme: t goes through all", "Theme: default" in t.text(), t.text())
+    t.keys("jj")
+    check("theme: shown at once", "Theme: nord" in t.text() and
+          any("48;5;236" in cell[1] for cell in t.cells.values()), t.text())
+    t.keys("\x1b", 0.3)
+    check("theme: Esc cancels", "Theme" not in t.text() and
+          not any("48;5" in cell[1] for cell in t.cells.values()), t.text())
+    t.keys("tjj\r")
+    with open(f"{home.dir}/.config/dcrss/config") as f:
+        text = f.read()
+    check("theme: Enter saves", "theme = nord\n" in text and "interval = 0\n" in text, text)
+    check("theme: no shared settings are made", not os.path.exists(f"{home.dir}/.config/dc"))
     t.close()
+    home.write("config", "interval = 0\n")
+    os.makedirs(f"{home.dir}/.config/dc/themes")
+    with open(f"{home.dir}/.config/dc/config", "w") as f:
+        f.write("theme = nord\nbackground = terminal\n")
+    with open(f"{home.dir}/.config/dc/themes/mine.theme", "w") as f:
+        f.write("background = #ff0000\n")
+    t = Session(home)
+    codes = " ".join(cell[1] for cell in t.cells.values())
+    check("theme: shared settings", "38;5;253" in codes and "48;5;236" not in codes, codes[:300])
+    t.keys("tk\r")
+    t.close()
+    with open(f"{home.dir}/.config/dc/config") as f:
+        check("theme: saved for all", "theme = midnight\n" in f.read())
+    with open(f"{home.dir}/.config/dc/config", "w") as f:
+        f.write("theme = mine\ncolor = true\n")
+    t = Session(home)
+    t.close()
+    check("theme: of the user", b"48;2;255;0;0" in t.raw and t.status == 0, t.status)
+    shutil.rmtree(f"{home.dir}/.config/dc")
     t = Session(home, env={"NO_COLOR": "1"})
     check("options: NO_COLOR", not re.search(rb"\x1b\[([0-9;]*;)?[349][0-9][;m]", t.raw))
     t.close()

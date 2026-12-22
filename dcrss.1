@@ -22,8 +22,11 @@ click the right button to go back.
 .TP
 .BR \-t ", " \-\-theme " \fINAME\fR"
 Color theme:
-.BR default ", " dark ", " light ", " paper ", " nord ", " dracula ,
-.BR gruvbox ", " solarized ", " teletext ", " green ", " amber " or " mono .
+.BR default ", " midnight ", " nord ", " gruvbox ", " dracula ", " solarized ,
+.BR ember ", " paper ", " snow ", " green ", " amber ", " contrast ,
+.BR colorblind ", " mono ", " terminal ", " aurora ", " forest ", " candy ,
+.BR lagoon ", " neon ", " fjord ", " harvest ", " tokyo-night ,
+.BR catppuccin ", " rose-pine ", " slate " or " teletext .
 .TP
 .BR \-i ", " \-\-interval " \fITIME\fR"
 Time between updates, such as 30m, 6h or 1d, from 5 minutes to 30 days. A plain
@@ -82,6 +85,9 @@ is
 .B yes
 or
 .BR no .
+Without a theme here, it is taken from
+.IR ~/.config/dc/config ,
+optional settings that the dc programs share, if there is one.
 .TP
 .B keep
 How many articles to keep of each feed, from 10 to 5000. The default is 200.
