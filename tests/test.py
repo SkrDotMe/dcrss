@@ -1262,6 +1262,8 @@ def test_pages(url):
                  "more stories", "Comment text", "Footer text", "script text", "Summary"):
         check(f"page: no {part}", part not in text, text)
     check("page: title only once", text.count("The \u00c4 title") == 1, text)
+    label = [line for line in t.text().split("\n") if line.lstrip().startswith("[1]")]
+    check("page: the number before a link", label and label[0].startswith(" " * 10 + "[1]   http"), label)
     check("page: links", f"{url}/x" in t.urls(), t.urls())
     check("page: asks for a web page", Server.log[0][1]["Accept"].startswith("text/html"))
     t.keys("f")
