@@ -46,7 +46,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION       "1.4.0"
+#define VERSION       "1.4.1"
 #define MAX_ROWS      300
 #define MAX_COLS      600
 #define MAX_RESPONSE  (8u << 20)   /* bytes, also after decompression */
@@ -5513,11 +5513,11 @@ static void draw_line(int y)
 		put(theme->quote, "\u2502 ");
 	pad(NULL, col + 2 * (l->indent & 0x7F) + (l->indent & 0x80 ? l->hang : 0));
 	if (l->label) {
-		char tmp[16];
+		char tmp[16], place[16];
 		snprintf(tmp, sizeof tmp, "[%d]", link);
 		col = margin; /* the label goes before the URL */
-		emits("\r");
-		pad(NULL, margin);
+		snprintf(place, sizeof place, "\033[%dG", margin + 1);
+		emits(place);
 		put(link == article.picked ? theme->select : theme->dim, tmp);
 		pad(NULL, margin + 6);
 	}
