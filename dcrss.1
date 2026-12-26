@@ -1,4 +1,4 @@
-.TH DCRSS 1 2026-12-24 "dcrss 1.4.1" "User Commands"
+.TH DCRSS 1 2026-12-24 "dcrss 1.5.0" "User Commands"
 .SH NAME
 dcrss \- lightweight RSS and Atom reader for the terminal
 .SH SYNOPSIS
@@ -22,6 +22,8 @@ click the right button to go back.
 .TP
 .BR \-t ", " \-\-theme " \fINAME\fR"
 Color theme:
+.BR shared ,
+the theme that the dc programs have in common and what is used if nothing is chosen, or
 .BR default ", " midnight ", " nord ", " gruvbox ", " dracula ", " solarized ,
 .BR ember ", " paper ", " snow ", " green ", " amber ", " contrast ,
 .BR colorblind ", " mono ", " terminal ", " aurora ", " forest ", " candy ,
@@ -85,7 +87,9 @@ is
 .B yes
 or
 .BR no .
-Without a theme here, it is taken from
+With the theme
+.BR shared ,
+or without one, it is taken from
 .IR ~/.config/dc/config ,
 optional settings that the dc programs share, if there is one.
 .TP

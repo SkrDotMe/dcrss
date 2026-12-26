@@ -212,16 +212,22 @@ get a link to your own machine:
 | `aurora`, `forest`, `candy`, `lagoon`, `neon`, `fjord`, `harvest` | more colorful ones |
 | `slate`, `teletext` | calm grays; bright colors on black, like on an old TV |
 
-Press `t` and go through them with the arrow keys. `Enter` keeps the one on the
-screen, `Esc` brings the old one back. It is saved as
-`theme = nord` in the configuration file; `--theme nord` chooses one for one time.
-All but `default`, `mono` and `terminal` need a terminal with 256 colors.
+Press `t` and go through them with the arrow keys:
+
+- `shared` is the first one, and what dcrss uses if you choose nothing: the theme that
+  the dc programs have in common, or `default` if there is none.
+- `Enter` keeps the one on the screen for dcrss only, as `theme = nord` in the
+  configuration file.
+- `s` makes it the shared theme of all dc programs.
+- `Esc` brings the old one back.
+
+`--theme nord` chooses one for one time. All but `default`, `mono` and `terminal` need
+a terminal with 256 colors.
 
 ### Settings shared by the dc programs
 
-This is optional. If you make the file `~/.config/dc/config`, all dc programs that
-know it take their theme from there, and choosing one in any of them changes it for
-all:
+This is optional. All dc programs that know the file `~/.config/dc/config` take their
+theme from there. `s` in the choice of themes makes it, or you can write it yourself:
 
 ```ini
 theme = nord
