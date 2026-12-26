@@ -46,7 +46,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION       "1.4.1"
+#define VERSION       "1.5.0"
 #define MAX_ROWS      300
 #define MAX_COLS      600
 #define MAX_RESPONSE  (8u << 20)   /* bytes, also after decompression */
@@ -3853,7 +3853,7 @@ static const struct theme mono_theme = {
 	  .link = "4", .strong = "1" };
 
 static const struct theme *theme = &plain_theme;
-static int theme_no;            /* its number in dckit.h */
+static int theme_pick = DK_SHARED; /* what is chosen; see dckit.h */
 static int own_background = 1;  /* 0: the themes keep that of the terminal */
 static int color_bits = 8;
 
@@ -3872,18 +3872,16 @@ static const char *code_of(const char *attr, int64_t fg, int64_t bg)
 	return out;
 }
 
-static void use_theme(int i)
+static void use_theme(int pick)
 {
 	static struct theme made; /* it has as many codes as code_of() keeps */
 	const struct dk_theme *t;
 	const uint32_t *c;
 	double ink; /* the series are for charts: too pale for text on white */
 
-	if (!use_color)
-		i = dk_theme_find("mono");
-	t = dk_theme_get(i);
+	theme_pick = pick;
+	t = dk_theme_get(use_color ? dk_choice_theme(pick) : dk_theme_find("mono"));
 	c = t->c;
-	theme_no = i;
 	if (t->kind == DK_MONO || t->kind == DK_DEFAULT || t->kind == DK_TERMINAL ||
 	    color_bits < 8) {
 		theme = t->kind == DK_MONO ? &mono_theme : &plain_theme;
@@ -6315,19 +6313,21 @@ static int picking, theme_was; /* choosing a theme, and the one before it */
 
 static void show_theme(int step)
 {
-	int n = dk_theme_count();
-	use_theme((theme_no + step + n) % n);
-	say(0, "Theme: %s   Up Down choose  Enter keep  Esc cancel",
-	    dk_theme_get(theme_no)->name);
+	char name[80];
+	use_theme(step ? dk_choice_next(theme_pick, step) : theme_pick);
+	say(0, "Theme: %s   Up Down choose  Enter %s  Esc cancel",
+	    dk_choice_name(theme_pick, name, sizeof name),
+	    theme_pick < 0 ? "keep" : "only here  s for all");
 }
 
-static void keep_theme(void)
+static void keep_theme(int for_all)
 {
-	char path[600], how[100];
-	const char *name = dk_theme_get(theme_no)->name;
+	char path[600], how[100], name[80];
 	snprintf(path, sizeof path, "%s/config", config_dir);
-	int failed = dk_save_theme(path, name, how, sizeof how);
-	say(failed, "Theme: %s, %s", name, how);
+	int now = dk_choice_save(path, theme_pick, for_all, how, sizeof how);
+	if (now != DK_NO_THEME)
+		use_theme(now);
+	say(now == DK_NO_THEME, "Theme: %s, %s", dk_choice_name(theme_pick, name, sizeof name), how);
 }
 
 static void pick_key(int k)
@@ -6339,9 +6339,9 @@ static void pick_key(int k)
 	case 'T': case 'k': case K_UP: case K_LEFT:
 		show_theme(-1);
 		break;
-	case '\r': case '\n':
+	case '\r': case '\n': case 's':
 		picking = 0;
-		keep_theme();
+		keep_theme(k == 's');
 		break;
 	case K_ESC: case 'q':
 		picking = 0;
@@ -6407,7 +6407,7 @@ static void handle_key(int k)
 	case 't':
 		if (use_color) {
 			picking = 1;
-			theme_was = theme_no;
+			theme_was = theme_pick;
 			show_theme(0);
 		}
 		return;
@@ -6828,8 +6828,8 @@ static void set_interval(const char *s)
 
 static void set_theme(const char *name)
 {
-	theme_no = dk_theme_find(name);
-	if (theme_no < 0)
+	theme_pick = dk_choice_find(name);
+	if (theme_pick == DK_NO_THEME)
 		die("no theme \"%s\"; dcrss --help lists them", name);
 }
 
@@ -6906,6 +6906,7 @@ static void usage(FILE *f)
 	      "  -h, --help            show this help\n"
 	      "  -V, --version         show the version\n"
 	      "\nThemes:\n", f);
+	fprintf(f, "  %-12s that of all dc programs; the default\n", "shared");
 	for (i = 0; i < dk_theme_count(); i++) {
 		const struct dk_theme *t = dk_theme_get(i);
 		fprintf(f, "  %-12s %s\n", t->name,
@@ -7128,8 +7129,6 @@ int main(int argc, char **argv)
 	check_terminal();
 	find_dirs();
 	/* What all dc programs share. The program's own settings replace it. */
-	if (shared.theme >= 0)
-		theme_no = shared.theme;
 	if (shared.mouse >= 0)
 		mouse = shared.mouse;
 	if (shared.ascii > 0)
@@ -7168,7 +7167,7 @@ int main(int argc, char **argv)
 			}
 		}
 	}
-	use_theme(theme_no);
+	use_theme(theme_pick);
 	umask(077);
 	read_feeds();
 	load_rules();

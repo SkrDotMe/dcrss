@@ -1429,7 +1429,8 @@ def test_options(url):
               has_color == (theme not in ("default", "mono", "terminal")) and fill == has_color)
     t = Session(home)
     t.keys("t")
-    for _ in THEMES:
+    check("theme: the shared one is the first", "Theme: shared (default)" in t.text(), t.text())
+    for _ in range(len(THEMES) + 2):
         t.keys("t", 0.05)
     check("theme: t goes through all", "Theme: default" in t.text(), t.text())
     t.keys("jj")
@@ -1438,7 +1439,7 @@ def test_options(url):
     t.keys("\x1b", 0.3)
     check("theme: Esc cancels", "Theme" not in t.text() and
           not any("48;5" in cell[1] for cell in t.cells.values()), t.text())
-    t.keys("tjj\r")
+    t.keys("tjjj\r")
     with open(f"{home.dir}/.config/dcrss/config") as f:
         text = f.read()
     check("theme: Enter saves", "theme = nord\n" in text and "interval = 0\n" in text, text)
@@ -1453,7 +1454,7 @@ def test_options(url):
     t = Session(home)
     codes = " ".join(cell[1] for cell in t.cells.values())
     check("theme: shared settings", "38;5;253" in codes and "48;5;236" not in codes, codes[:300])
-    t.keys("tk\r")
+    t.keys("tjjs")
     t.close()
     with open(f"{home.dir}/.config/dc/config") as f:
         check("theme: saved for all", "theme = midnight\n" in f.read())
