@@ -46,7 +46,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION       "1.5.0"
+#define VERSION       "1.6.0"
 #define MAX_ROWS      300
 #define MAX_COLS      600
 #define MAX_RESPONSE  (8u << 20)   /* bytes, also after decompression */
@@ -6740,7 +6740,16 @@ static void run_reader(void)
 		struct pollfd p[3] = { { STDIN_FILENO, POLLIN, 0 }, { -1, POLLIN, 0 },
 		                       { -1, POLLIN, 0 } };
 		int64_t ms = check_due();
-		struct timespec ts = { ms / 1000, ms % 1000 * 1000000 };
+		struct timespec ts;
+		if (theme_pick == DK_SHARED && !picking) {
+			if (dk_changed()) { /* another dc program has saved a theme for all */
+				use_theme(theme_pick);
+				dirty = 1;
+			}
+			if (ms < 0 || ms > 500)
+				ms = 500;
+		}
+		ts = (struct timespec){ ms / 1000, ms % 1000 * 1000000 };
 		if (dirty || resized || stale)
 			render();
 		p[1].fd = update_fd;
